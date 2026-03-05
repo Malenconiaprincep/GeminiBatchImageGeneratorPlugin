@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html>
+<head><title>Generate Icons</title></head>
+<body>
+<p>用浏览器打开此文件，右键保存下方图片为 icon16.png、icon48.png、icon128.png</p>
+<canvas id="c16" width="16" height="16"></canvas>
+<canvas id="c48" width="48" height="48"></canvas>
+<canvas id="c128" width="128" height="128"></canvas>
+<script>
+function drawIcon(canvas) {
+  const s = canvas.width;
+  const ctx = canvas.getContext('2d');
+  const g = ctx.createLinearGradient(0, 0, s, s);
+  g.addColorStop(0, '#4a90d9');
+  g.addColorStop(1, '#7ec8e3');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.roundRect(0, 0, s, s, s * 0.2);
+  ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.font = `bold ${s * 0.5}px sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('G', s / 2, s / 2 + s * 0.03);
+}
+[16, 48, 128].forEach(size => {
+  const c = document.getElementById('c' + size);
+  drawIcon(c);
+  const link = document.createElement('a');
+  link.download = `icon${size}.png`;
+  link.href = c.toDataURL();
+  link.textContent = `下载 icon${size}.png`;
+  link.style.display = 'block';
+  link.style.margin = '8px';
+  document.body.appendChild(link);
+});
+</script>
+</body>
+</html>

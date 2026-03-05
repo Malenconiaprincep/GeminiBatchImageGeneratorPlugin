@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "Gemini Batch Image Generator",
+  "version": "1.0.1",
+  "description": "在 gemini.google.com 上批量自动生成图片，按提示词数组依次执行",
+  "permissions": [
+    "storage",
+    "activeTab",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://gemini.google.com/*",
+    "https://*.cos.*.myqcloud.com/*",
+    "https://*.myqcloud.com/*"
+  ],
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://gemini.google.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "background": {
+    "service_worker": "background.js"
+  }
+}
