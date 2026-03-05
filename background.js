@@ -69,41 +69,4 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message.type === 'FETCH_IMAGE') {
-    (async () => {
-      try {
-        const results = await chrome.scripting.executeScript({
-          target: { tabId: message.tabId },
-          func: async (imageUrl) => {
-            try {
-              const resp = await fetch(imageUrl);
-              const blob = await resp.blob();
-              return await new Promise((resolve, reject) => {
-                const reader = new FileReader();
-                reader.onloadend = () => resolve({
-                  success: true,
-                  dataUrl: reader.result,
-                  type: blob.type
-                });
-                reader.onerror = () => reject(new Error('FileReader error'));
-                reader.readAsDataURL(blob);
-              });
-            } catch (e) {
-              return { success: false, error: e.message };
-            }
-          },
-          args: [message.imageUrl]
-        });
-
-        const data = results && results[0] && results[0].result
-          ? results[0].result
-          : { success: false, error: 'no result from executeScript' };
-
-        sendResponse(data);
-      } catch (err) {
-        sendResponse({ success: false, error: err.message });
-      }
-    })();
-    return true;
-  }
 });

@@ -9,9 +9,7 @@
     "scripting"
   ],
   "host_permissions": [
-    "https://gemini.google.com/*",
-    "https://*.cos.*.myqcloud.com/*",
-    "https://*.myqcloud.com/*"
+    "https://gemini.google.com/*"
   ],
   "action": {
     "default_popup": "popup.html"

@@ -4,6 +4,15 @@ if (window.__gemini_batch_loaded__) {
   window.__gemini_batch_loaded__ = true;
 
   let stopped = false;
+  let activePort = null;
+
+  function safePost(msg) {
+    try {
+      if (activePort) activePort.postMessage(msg);
+    } catch (_) {
+      activePort = null;
+    }
+  }
 
   function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
@@ -76,10 +85,22 @@ if (window.__gemini_batch_loaded__) {
     el.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
-  function waitForComplete(port, prevImageCount, maxWaitMs = 600000) {
+  async function waitForInputReady(maxWaitMs = 30000) {
+    const start = Date.now();
+    while (Date.now() - start < maxWaitMs) {
+      if (stopped) return false;
+      if (isInputReady()) return true;
+      await sleep(1000);
+    }
+    return false;
+  }
+
+  function waitForComplete(prevImageCount, maxWaitMs = 600000) {
     return new Promise((resolve, reject) => {
       const startTime = Date.now();
       let waitingNotified = false;
+      let sawProcessing = false;
+      let inputReadyStreak = 0;
 
       const check = () => {
         if (stopped) {
@@ -94,14 +115,29 @@ if (window.__gemini_batch_loaded__) {
 
         const currentCount = getResponseImageCount();
         const inputReady = isInputReady();
+        const stopVisible = hasStopButton();
+
+        if (stopVisible || !inputReady) {
+          sawProcessing = true;
+          inputReadyStreak = 0;
+        }
 
         if (currentCount > prevImageCount && inputReady) {
           resolve(true);
           return;
         }
 
+        if (sawProcessing && inputReady) {
+          inputReadyStreak++;
+          if (inputReadyStreak >= 3) {
+            safePost({ type: 'DEBUG', data: '回退检测：响应已完成（输入框连续就绪）' });
+            resolve(true);
+            return;
+          }
+        }
+
         if (!waitingNotified) {
-          port.postMessage({ type: 'WAITING' });
+          safePost({ type: 'WAITING' });
           waitingNotified = true;
         }
 
@@ -121,10 +157,13 @@ if (window.__gemini_batch_loaded__) {
     setInputValue(input, text);
     await sleep(500);
 
-    const sendBtn = getSendButton();
-    if (sendBtn && !sendBtn.disabled) {
-      sendBtn.click();
-      return;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const sendBtn = getSendButton();
+      if (sendBtn && !sendBtn.disabled) {
+        sendBtn.click();
+        return;
+      }
+      await sleep(300);
     }
 
     input.focus();
@@ -169,6 +208,7 @@ if (window.__gemini_batch_loaded__) {
   chrome.runtime.onConnect.addListener((port) => {
     if (port.name !== 'batch-generator') return;
 
+    activePort = port;
     stopped = false;
 
     port.onMessage.addListener(async (msg) => {
@@ -183,41 +223,48 @@ if (window.__gemini_batch_loaded__) {
 
       for (let i = 0; i < prompts.length; i++) {
         if (stopped) {
-          port.postMessage({ type: 'STOPPED', index: i });
+          safePost({ type: 'STOPPED', index: i });
           return;
         }
 
         const prompt = prompts[i];
-        port.postMessage({ type: 'PROGRESS', index: i, total: prompts.length, prompt });
+        safePost({ type: 'PROGRESS', index: i, total: prompts.length, prompt });
 
         try {
+          const inputOk = await waitForInputReady();
+          if (!inputOk) {
+            throw new Error('输入框未就绪，请检查 Gemini 页面状态');
+          }
+
           const prevCount = getResponseImageCount();
 
           await submitPrompt(prompt);
 
-          const ready = await waitForComplete(port, prevCount);
+          const ready = await waitForComplete(prevCount);
 
           if (stopped || !ready) {
-            port.postMessage({ type: 'STOPPED', index: i });
+            safePost({ type: 'STOPPED', index: i });
             return;
           }
 
-          port.postMessage({ type: 'GENERATED', index: i });
+          safePost({ type: 'GENERATED', index: i });
 
           if (i < prompts.length - 1) {
             await sleep(delay * 1000);
           }
         } catch (err) {
-          port.postMessage({ type: 'ERROR', message: err.message, index: i });
+          safePost({ type: 'ERROR', message: err.message, index: i });
           return;
         }
       }
 
-      port.postMessage({ type: 'DONE', total: prompts.length });
+      safePost({ type: 'DONE', total: prompts.length });
     });
 
     port.onDisconnect.addListener(() => {
-      stopped = true;
+      if (activePort === port) {
+        activePort = null;
+      }
     });
   });
 }

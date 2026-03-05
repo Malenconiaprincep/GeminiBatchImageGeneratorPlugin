@@ -41,36 +41,7 @@
           <button id="btn-copy" class="btn btn-copy">📋 复制全部</button>
         </div>
         <textarea id="urls-output" rows="6" readonly></textarea>
-        <div class="actions" style="margin-top: 8px">
-          <button id="btn-upload-cos" class="btn btn-upload">☁️ 上传到 COS</button>
-        </div>
       </div>
-
-      <details id="cos-config" class="cos-config">
-        <summary>COS 配置</summary>
-        <div class="cos-fields">
-          <div class="cos-row">
-            <label for="cos-secret-id">SecretId</label>
-            <input type="text" id="cos-secret-id" placeholder="AKIDxxxxxxxx" />
-          </div>
-          <div class="cos-row">
-            <label for="cos-secret-key">SecretKey</label>
-            <input type="password" id="cos-secret-key" placeholder="xxxxxxxx" />
-          </div>
-          <div class="cos-row">
-            <label for="cos-bucket">Bucket</label>
-            <input type="text" id="cos-bucket" placeholder="my-bucket-1250000000" />
-          </div>
-          <div class="cos-row">
-            <label for="cos-region">Region</label>
-            <input type="text" id="cos-region" placeholder="ap-guangzhou" />
-          </div>
-          <div class="cos-row">
-            <label for="cos-prefix">路径前缀</label>
-            <input type="text" id="cos-prefix" placeholder="gemini-images/" value="gemini-images/" />
-          </div>
-        </div>
-      </details>
 
       <div id="status" class="status hidden">
         <div class="status-header">
@@ -89,7 +60,6 @@
       </div>
     </div>
 
-    <script src="cos-js-sdk-v5.min.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>

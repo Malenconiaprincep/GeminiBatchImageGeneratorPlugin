@@ -16,13 +16,6 @@ const urlsPanel = document.getElementById('urls-panel');
 const urlsOutput = document.getElementById('urls-output');
 const urlsCount = document.getElementById('urls-count');
 
-const btnUploadCos = document.getElementById('btn-upload-cos');
-const cosSecretId = document.getElementById('cos-secret-id');
-const cosSecretKey = document.getElementById('cos-secret-key');
-const cosBucket = document.getElementById('cos-bucket');
-const cosRegion = document.getElementById('cos-region');
-const cosPrefix = document.getElementById('cos-prefix');
-
 let port = null;
 
 async function ensureContentScript(tabId) {
@@ -63,34 +56,10 @@ function setRunning(running) {
 
 // --- Restore saved data ---
 
-chrome.storage.local.get(['savedPrompts', 'cosConfig'], (result) => {
+chrome.storage.local.get(['savedPrompts'], (result) => {
   if (result.savedPrompts) {
     promptsTextarea.value = result.savedPrompts;
   }
-  if (result.cosConfig) {
-    cosSecretId.value = result.cosConfig.secretId || '';
-    cosSecretKey.value = result.cosConfig.secretKey || '';
-    cosBucket.value = result.cosConfig.bucket || '';
-    cosRegion.value = result.cosConfig.region || '';
-    cosPrefix.value = result.cosConfig.prefix || 'gemini-images/';
-  }
-});
-
-function saveCosConfig() {
-  chrome.storage.local.set({
-    cosConfig: {
-      secretId: cosSecretId.value.trim(),
-      secretKey: cosSecretKey.value.trim(),
-      bucket: cosBucket.value.trim(),
-      region: cosRegion.value.trim(),
-      prefix: cosPrefix.value.trim()
-    }
-  });
-}
-
-[cosSecretId, cosSecretKey, cosBucket, cosRegion, cosPrefix].forEach(el => {
-  el.addEventListener('change', saveCosConfig);
-  el.addEventListener('blur', saveCosConfig);
 });
 
 // --- Batch generation ---
@@ -140,6 +109,9 @@ btnStart.addEventListener('click', async () => {
       }
       case 'WAITING':
         addLog('等待生成完成...', 'info');
+        break;
+      case 'DEBUG':
+        addLog(`🔍 ${msg.data}`, 'info');
         break;
       case 'GENERATED':
         addLog(`✅ 第 ${msg.index + 1} 个已完成`, 'success');
@@ -241,125 +213,3 @@ btnCopy.addEventListener('click', () => {
   });
 });
 
-// --- Upload to COS ---
-
-function dataUrlToBlob(dataUrl) {
-  const parts = dataUrl.split(',');
-  const mime = parts[0].match(/:(.*?);/)[1];
-  const raw = atob(parts[1]);
-  const arr = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
-  return new Blob([arr], { type: mime });
-}
-
-function getFileExt(mimeType) {
-  if (mimeType.includes('png')) return 'png';
-  if (mimeType.includes('webp')) return 'webp';
-  if (mimeType.includes('gif')) return 'gif';
-  return 'jpg';
-}
-
-btnUploadCos.addEventListener('click', async () => {
-  const urls = urlsOutput.value.trim().split('\n').filter(Boolean);
-  if (urls.length === 0) {
-    updateStatus('⚠️', '没有图片链接', '请先获取图片链接');
-    return;
-  }
-
-  const secretId = cosSecretId.value.trim();
-  const secretKey = cosSecretKey.value.trim();
-  const bucket = cosBucket.value.trim();
-  const region = cosRegion.value.trim();
-  const prefix = cosPrefix.value.trim();
-
-  if (!secretId || !secretKey || !bucket || !region) {
-    updateStatus('⚠️', '请填写 COS 配置', '展开下方 COS 配置面板填写');
-    document.getElementById('cos-config').open = true;
-    return;
-  }
-
-  saveCosConfig();
-
-  const cos = new COS({
-    SecretId: secretId,
-    SecretKey: secretKey,
-  });
-
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab) {
-    updateStatus('❌', '找不到活动标签页');
-    return;
-  }
-
-  btnUploadCos.disabled = true;
-  btnUploadCos.textContent = '⏳ 上传中...';
-  logEl.classList.remove('hidden');
-  addLog(`开始上传 ${urls.length} 张图片到 COS...`, 'info');
-  updateStatus('☁️', '正在上传到 COS', `0/${urls.length}`, 0);
-
-  const cosUrls = [];
-  let uploaded = 0;
-
-  for (let i = 0; i < urls.length; i++) {
-    const imageUrl = urls[i];
-    addLog(`[${i + 1}/${urls.length}] 正在下载图片...`, 'info');
-
-    try {
-      const fetchResult = await chrome.runtime.sendMessage({
-        type: 'FETCH_IMAGE',
-        tabId: tab.id,
-        imageUrl
-      });
-
-      if (!fetchResult?.success) {
-        addLog(`[${i + 1}] 下载失败: ${fetchResult?.error || '未知错误'}`, 'error');
-        continue;
-      }
-
-      const blob = dataUrlToBlob(fetchResult.dataUrl);
-      const ext = getFileExt(fetchResult.type || blob.type);
-      const timestamp = Date.now();
-      const key = `${prefix}${timestamp}_${i + 1}.${ext}`;
-
-      addLog(`[${i + 1}/${urls.length}] 上传到 COS: ${key}`, 'info');
-
-      await new Promise((resolve, reject) => {
-        cos.putObject({
-          Bucket: bucket,
-          Region: region,
-          Key: key,
-          Body: blob,
-        }, (err, data) => {
-          if (err) {
-            reject(err);
-          } else {
-            const cosUrl = `https://${bucket}.cos.${region}.myqcloud.com/${key}`;
-            cosUrls.push(cosUrl);
-            resolve(data);
-          }
-        });
-      });
-
-      uploaded++;
-      const pct = Math.round(((i + 1) / urls.length) * 100);
-      updateStatus('☁️', `上传中 (${uploaded}/${urls.length})`, key, pct);
-      addLog(`✅ [${i + 1}] 上传成功`, 'success');
-
-    } catch (err) {
-      addLog(`[${i + 1}] 上传失败: ${err.message}`, 'error');
-    }
-  }
-
-  if (cosUrls.length > 0) {
-    urlsOutput.value = cosUrls.join('\n');
-    urlsCount.textContent = cosUrls.length;
-    updateStatus('✅', '上传完成', `成功 ${cosUrls.length}/${urls.length} 张`, 100);
-    addLog(`🎉 上传完成，成功 ${cosUrls.length} 张`, 'success');
-  } else {
-    updateStatus('❌', '上传失败', '没有成功上传的图片');
-    addLog('所有图片上传均失败', 'error');
-  }
-
-  btnUploadCos.disabled = false;
-  btnUploadCos.textContent = '☁️ 上传到 COS';
-});
