@@ -274,3 +274,145 @@ input[type="number"]:focus {
   margin-right: 6px;
 }
 
+.batch-panel {
+  background: #16213e;
+  border-radius: 8px;
+  padding: 12px;
+}
+
+.batch-panel.hidden {
+  display: none;
+}
+
+.batch-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.batch-list {
+  max-height: 300px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.batch-list::-webkit-scrollbar {
+  width: 4px;
+}
+
+.batch-list::-webkit-scrollbar-thumb {
+  background: #333;
+  border-radius: 2px;
+}
+
+.batch-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: #0f0f23;
+  border-radius: 6px;
+  padding: 8px 10px;
+  border: 1px solid #2a2a4a;
+  transition: border-color 0.2s;
+}
+
+.batch-item:hover {
+  border-color: #4a90d9;
+}
+
+.batch-item-index {
+  font-size: 11px;
+  color: #555;
+  min-width: 20px;
+  text-align: center;
+}
+
+.batch-item-thumb {
+  width: 40px;
+  height: 40px;
+  border-radius: 4px;
+  object-fit: cover;
+  background: #1a1a2e;
+  flex-shrink: 0;
+}
+
+.batch-item-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.batch-item-word {
+  font-size: 13px;
+  font-weight: 600;
+  color: #7ec8e3;
+}
+
+.batch-item-url {
+  font-size: 10px;
+  color: #666;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: 'SF Mono', Monaco, 'Cascadia Code', monospace;
+}
+
+.batch-item-remove {
+  background: none;
+  border: none;
+  color: #e74c3c;
+  cursor: pointer;
+  font-size: 14px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  opacity: 0.5;
+  transition: opacity 0.2s;
+  flex-shrink: 0;
+}
+
+.batch-item-remove:hover {
+  opacity: 1;
+  background: rgba(231, 76, 60, 0.15);
+}
+
+.input-text {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #333;
+  border-radius: 6px;
+  background: #0f0f23;
+  color: #e0e0e0;
+  font-size: 12px;
+  font-family: 'SF Mono', Monaco, 'Cascadia Code', monospace;
+  transition: border-color 0.2s;
+}
+
+.input-text:focus {
+  outline: none;
+  border-color: #4a90d9;
+}
+
+.btn-submit {
+  width: 100%;
+  margin-top: 10px;
+  background: linear-gradient(135deg, #9b59b6, #8e44ad);
+  color: #fff;
+}
+
+.btn-submit:hover:not(:disabled) {
+  background: linear-gradient(135deg, #a96bc5, #9b59b6);
+  transform: translateY(-1px);
+}
+
+.batch-empty {
+  text-align: center;
+  color: #666;
+  font-size: 12px;
+  padding: 20px;
+}
+

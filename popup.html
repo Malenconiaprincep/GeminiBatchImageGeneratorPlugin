@@ -43,6 +43,20 @@
         <textarea id="urls-output" rows="6" readonly></textarea>
       </div>
 
+      <div id="batch-panel" class="batch-panel hidden">
+        <div class="batch-header">
+          <label>单词-图片配对 (<span id="batch-count">0</span>)</label>
+        </div>
+        <div id="batch-list" class="batch-list"></div>
+        <div class="form-group" style="margin-top: 12px;">
+          <label for="api-url">接口地址</label>
+          <input type="text" id="api-url" class="input-text"
+            value="https://crossword-api.aikee.xyz/words/flashcard-image/batch"
+            placeholder="https://crossword-api.aikee.xyz/words/flashcard-image/batch" />
+        </div>
+        <button id="btn-submit-batch" class="btn btn-submit">🚀 提交到接口</button>
+      </div>
+
       <div id="status" class="status hidden">
         <div class="status-header">
           <span id="status-icon">⏳</span>

@@ -16,6 +16,14 @@ const urlsPanel = document.getElementById('urls-panel');
 const urlsOutput = document.getElementById('urls-output');
 const urlsCount = document.getElementById('urls-count');
 
+const batchPanel = document.getElementById('batch-panel');
+const batchList = document.getElementById('batch-list');
+const batchCount = document.getElementById('batch-count');
+const apiUrlInput = document.getElementById('api-url');
+const btnSubmitBatch = document.getElementById('btn-submit-batch');
+
+let batchItems = [];
+
 let port = null;
 
 async function ensureContentScript(tabId) {
@@ -155,6 +163,62 @@ btnStop.addEventListener('click', () => {
   }
 });
 
+// --- Extract word from prompt text ---
+
+function extractWord(promptText) {
+  const firstLine = promptText.split('\n')[0].trim();
+  const subjectMatch = firstLine.match(/^\d+\.\s*Subject\s+(.+)/i);
+  if (subjectMatch) return subjectMatch[1].trim();
+  const numbered = firstLine.match(/^\d+\.\s*(.+)/);
+  return numbered ? numbered[1].trim() : firstLine.slice(0, 30);
+}
+
+// --- Render batch items list ---
+
+function renderBatchList() {
+  batchList.innerHTML = '';
+  batchCount.textContent = batchItems.length;
+
+  if (batchItems.length === 0) {
+    batchList.innerHTML = '<div class="batch-empty">暂无数据</div>';
+    return;
+  }
+
+  batchItems.forEach((item, i) => {
+    const el = document.createElement('div');
+    el.className = 'batch-item';
+
+    const urlDisplay = item.flashcard_image.startsWith('data:')
+      ? `data:image (${Math.round(item.flashcard_image.length / 1024)}KB)`
+      : item.flashcard_image;
+
+    el.innerHTML = `
+      <span class="batch-item-index">${i + 1}</span>
+      <img class="batch-item-thumb" src="${item.flashcard_image}" alt="${item.word}" referrerpolicy="no-referrer" />
+      <div class="batch-item-info">
+        <span class="batch-item-word">${item.word}</span>
+        <span class="batch-item-url" title="${urlDisplay}">${urlDisplay}</span>
+      </div>
+      <button class="batch-item-remove" data-idx="${i}" title="移除">✕</button>
+    `;
+
+    el.querySelector('.batch-item-thumb').addEventListener('error', function () {
+      this.style.display = 'none';
+    });
+
+    batchList.appendChild(el);
+  });
+
+  batchList.querySelectorAll('.batch-item-remove').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const idx = parseInt(btn.dataset.idx, 10);
+      batchItems.splice(idx, 1);
+      renderBatchList();
+      addLog(`已移除第 ${idx + 1} 项`, 'info');
+    });
+  });
+}
+
 // --- Export image URLs ---
 
 btnExport.addEventListener('click', async () => {
@@ -176,13 +240,29 @@ btnExport.addEventListener('click', async () => {
     await new Promise(r => setTimeout(r, 500));
 
     const { collectResult: response } = await chrome.storage.local.get('collectResult');
-
     if (response?.success && response.urls?.length > 0) {
+      const base64List = response.urls;
+      const originalUrls = response.originalUrls || response.urls;
+      const convertedCount = base64List.filter(b => b.startsWith('data:')).length;
+
       urlsPanel.classList.remove('hidden');
-      urlsCount.textContent = response.urls.length;
-      urlsOutput.value = response.urls.join('\n');
-      updateStatus('✅', '获取完成', `共 ${response.urls.length} 个图片链接`);
-      addLog(`✅ 获取到 ${response.urls.length} 个图片链接`, 'success');
+      urlsCount.textContent = originalUrls.length;
+      urlsOutput.value = originalUrls.join('\n');
+      updateStatus('✅', '获取完成', `共 ${originalUrls.length} 个图片，${convertedCount} 个已转 base64`);
+      addLog(`✅ 获取到 ${originalUrls.length} 个图片，${convertedCount} 个已转 base64`, 'success');
+
+      const raw = promptsTextarea.value.trim();
+      const prompts = raw.split(/\n\s*\n/).map(b => b.trim()).filter(Boolean);
+
+      batchItems = [];
+      for (let i = 0; i < base64List.length; i++) {
+        const word = i < prompts.length ? extractWord(prompts[i]) : `UNKNOWN_${i + 1}`;
+        batchItems.push({ word, flashcard_image: base64List[i] });
+      }
+
+      batchPanel.classList.remove('hidden');
+      renderBatchList();
+      addLog(`✅ 已配对 ${batchItems.length} 组单词-图片数据`, 'success');
     } else {
       updateStatus('⚠️', '没有找到图片', response?.debug || '请先生成图片后再获取');
       addLog(`未找到图片 (${response?.debug || '无详情'})`, 'error');
@@ -211,5 +291,61 @@ btnCopy.addEventListener('click', () => {
     btnCopy.textContent = '✅ 已复制';
     setTimeout(() => { btnCopy.textContent = '📋 复制全部'; }, 1500);
   });
+});
+
+// --- Submit batch to API ---
+
+btnSubmitBatch.addEventListener('click', async () => {
+  if (batchItems.length === 0) {
+    updateStatus('⚠️', '没有数据', '请先获取图片链接');
+    return;
+  }
+
+  const apiUrl = apiUrlInput.value.trim();
+  if (!apiUrl) {
+    updateStatus('⚠️', '请输入接口地址', '');
+    return;
+  }
+
+  btnSubmitBatch.disabled = true;
+  btnSubmitBatch.textContent = '⏳ 提交中...';
+  addLog(`正在提交 ${batchItems.length} 条数据到 ${apiUrl}`, 'info');
+
+  try {
+    await chrome.storage.local.set({
+      proxyRequest: {
+        url: apiUrl,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: batchItems }),
+      }
+    });
+
+    const resp = await chrome.runtime.sendMessage({ type: 'PROXY_FETCH_FROM_STORAGE' });
+
+    if (!resp || !resp.ok) {
+      throw new Error(resp ? `HTTP ${resp.status}: ${resp.body}` : 'background 无响应，请重新加载扩展');
+    }
+
+    const result = JSON.parse(resp.body);
+    updateStatus('✅', '提交成功', `已提交 ${batchItems.length} 条数据`);
+    addLog(`✅ 提交成功: ${JSON.stringify(result).slice(0, 200)}`, 'success');
+  } catch (err) {
+    updateStatus('❌', '提交失败', err.message);
+    addLog(`提交失败: ${err.message}`, 'error');
+  } finally {
+    btnSubmitBatch.disabled = false;
+    btnSubmitBatch.textContent = '🚀 提交到接口';
+  }
+});
+
+// --- Restore saved API URL ---
+
+chrome.storage.local.get(['savedApiUrl'], (result) => {
+  if (result.savedApiUrl) apiUrlInput.value = result.savedApiUrl;
+});
+
+apiUrlInput.addEventListener('change', () => {
+  chrome.storage.local.set({ savedApiUrl: apiUrlInput.value.trim() });
 });
 

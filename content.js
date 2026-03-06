@@ -66,10 +66,22 @@ if (window.__gemini_batch_loaded__) {
 
   function isInputReady() {
     const input = getInputElement();
-    if (!input) return false;
-    if (input.getAttribute('contenteditable') !== 'true') return false;
-    if (input.getAttribute('aria-disabled') === 'true') return false;
-    if (hasStopButton()) return false;
+    if (!input) {
+      safePost({ type: 'DEBUG', data: '[isInputReady] 找不到输入框元素' });
+      return false;
+    }
+    if (input.getAttribute('contenteditable') !== 'true') {
+      safePost({ type: 'DEBUG', data: `[isInputReady] contenteditable=${input.getAttribute('contenteditable')}` });
+      return false;
+    }
+    if (input.getAttribute('aria-disabled') === 'true') {
+      safePost({ type: 'DEBUG', data: '[isInputReady] 输入框 aria-disabled=true' });
+      return false;
+    }
+    if (hasStopButton()) {
+      safePost({ type: 'DEBUG', data: '[isInputReady] 停止按钮仍然可见，生成未完成' });
+      return false;
+    }
     return true;
   }
 
@@ -86,69 +98,97 @@ if (window.__gemini_batch_loaded__) {
   }
 
   async function waitForInputReady(maxWaitMs = 30000) {
+    safePost({ type: 'DEBUG', data: '[waitForInputReady] 开始等待输入框就绪...' });
     const start = Date.now();
+    let checkCount = 0;
     while (Date.now() - start < maxWaitMs) {
-      if (stopped) return false;
-      if (isInputReady()) return true;
+      if (stopped) {
+        safePost({ type: 'DEBUG', data: '[waitForInputReady] 已停止' });
+        return false;
+      }
+      checkCount++;
+      if (isInputReady()) {
+        safePost({ type: 'DEBUG', data: `[waitForInputReady] 输入框就绪 (第${checkCount}次检查, ${Date.now() - start}ms)` });
+        return true;
+      }
       await sleep(1000);
     }
+    safePost({ type: 'DEBUG', data: `[waitForInputReady] 超时! 等了${maxWaitMs}ms，共检查${checkCount}次` });
     return false;
   }
 
   function waitForComplete(prevImageCount, maxWaitMs = 600000) {
+    const DOM_STABLE_MS = 8000;
+    const DOM_STABLE_WITH_IMG_MS = 3000;
+    const MIN_WAIT_MS = 10000;
+
+    safePost({ type: 'DEBUG', data: `[waitForComplete] 开始等待, 图片数=${prevImageCount}, DOM稳定阈值=${DOM_STABLE_MS / 1000}s` });
+
     return new Promise((resolve, reject) => {
       const startTime = Date.now();
-      let waitingNotified = false;
-      let sawProcessing = false;
-      let inputReadyStreak = 0;
+      let lastDomChange = Date.now();
+      let checkRound = 0;
+
+      const container = getChatHistory();
+      const observer = new MutationObserver((mutations) => {
+        const dominated = mutations.some(m =>
+          (m.type === 'childList' && (m.addedNodes.length > 0 || m.removedNodes.length > 0)) ||
+          m.type === 'characterData'
+        );
+        if (dominated) lastDomChange = Date.now();
+      });
+
+      if (container) {
+        observer.observe(container, { childList: true, subtree: true, characterData: true });
+      }
+
+      const done = (val) => { observer.disconnect(); resolve(val); };
+      const fail = (err) => { observer.disconnect(); reject(err); };
 
       const check = () => {
+        checkRound++;
         if (stopped) {
-          resolve(false);
+          safePost({ type: 'DEBUG', data: '[waitForComplete] 已停止' });
+          done(false);
           return;
         }
 
-        if (Date.now() - startTime > maxWaitMs) {
-          reject(new Error('等待超时（10 分钟），请检查 Gemini 页面状态'));
+        const elapsed = Date.now() - startTime;
+        if (elapsed > maxWaitMs) {
+          fail(new Error('等待超时（10 分钟），请检查 Gemini 页面状态'));
           return;
         }
 
         const currentCount = getResponseImageCount();
         const inputReady = isInputReady();
-        const stopVisible = hasStopButton();
+        const domStableFor = Date.now() - lastDomChange;
 
-        if (stopVisible || !inputReady) {
-          sawProcessing = true;
-          inputReadyStreak = 0;
+        if (checkRound % 5 === 1) {
+          safePost({ type: 'DEBUG', data: `[waitForComplete] #${checkRound}: 图片 ${prevImageCount}->${currentCount}, 输入就绪=${inputReady}, DOM稳定=${Math.round(domStableFor / 1000)}s, 已等${Math.round(elapsed / 1000)}s` });
         }
 
-        if (currentCount > prevImageCount && inputReady) {
-          resolve(true);
+        if (currentCount > prevImageCount && inputReady && domStableFor > DOM_STABLE_WITH_IMG_MS) {
+          safePost({ type: 'DEBUG', data: `[waitForComplete] 完成! 新图片 ${prevImageCount}->${currentCount}, DOM稳定${Math.round(domStableFor / 1000)}s, 耗时${Math.round(elapsed / 1000)}s` });
+          done(true);
           return;
         }
 
-        if (sawProcessing && inputReady) {
-          inputReadyStreak++;
-          if (inputReadyStreak >= 3) {
-            safePost({ type: 'DEBUG', data: '回退检测：响应已完成（输入框连续就绪）' });
-            resolve(true);
-            return;
-          }
-        }
-
-        if (!waitingNotified) {
-          safePost({ type: 'WAITING' });
-          waitingNotified = true;
+        if (elapsed > MIN_WAIT_MS && inputReady && domStableFor > DOM_STABLE_MS) {
+          safePost({ type: 'DEBUG', data: `[waitForComplete] 回退完成: DOM已稳定${Math.round(domStableFor / 1000)}s, 输入就绪, 耗时${Math.round(elapsed / 1000)}s` });
+          done(true);
+          return;
         }
 
         setTimeout(check, 2000);
       };
 
+      safePost({ type: 'WAITING' });
       setTimeout(check, 3000);
     });
   }
 
   async function submitPrompt(text) {
+    safePost({ type: 'DEBUG', data: `[submitPrompt] 准备发送: "${text.slice(0, 50)}..."` });
     const input = getInputElement();
     if (!input) {
       throw new Error('找不到 Gemini 输入框，请确保页面已完全加载');
@@ -159,13 +199,16 @@ if (window.__gemini_batch_loaded__) {
 
     for (let attempt = 0; attempt < 5; attempt++) {
       const sendBtn = getSendButton();
+      safePost({ type: 'DEBUG', data: `[submitPrompt] 尝试${attempt + 1}: sendBtn=${!!sendBtn}, disabled=${sendBtn?.disabled}` });
       if (sendBtn && !sendBtn.disabled) {
         sendBtn.click();
+        safePost({ type: 'DEBUG', data: '[submitPrompt] 已点击发送按钮' });
         return;
       }
       await sleep(300);
     }
 
+    safePost({ type: 'DEBUG', data: '[submitPrompt] 发送按钮不可用，尝试回车键发送' });
     input.focus();
     input.dispatchEvent(new KeyboardEvent('keydown', {
       key: 'Enter',
@@ -221,8 +264,13 @@ if (window.__gemini_batch_loaded__) {
 
       const { prompts, delay } = msg;
 
+      safePost({ type: 'DEBUG', data: `[主循环] 开始批量生成, 共${prompts.length}个, 间隔${delay}秒` });
+
       for (let i = 0; i < prompts.length; i++) {
+        safePost({ type: 'DEBUG', data: `[主循环] ===== 第${i + 1}/${prompts.length}个 =====` });
+
         if (stopped) {
+          safePost({ type: 'DEBUG', data: `[主循环] stopped=true, 退出` });
           safePost({ type: 'STOPPED', index: i });
           return;
         }
@@ -231,33 +279,42 @@ if (window.__gemini_batch_loaded__) {
         safePost({ type: 'PROGRESS', index: i, total: prompts.length, prompt });
 
         try {
+          safePost({ type: 'DEBUG', data: `[主循环] 步骤1: 等待输入框就绪...` });
           const inputOk = await waitForInputReady();
           if (!inputOk) {
             throw new Error('输入框未就绪，请检查 Gemini 页面状态');
           }
 
           const prevCount = getResponseImageCount();
+          safePost({ type: 'DEBUG', data: `[主循环] 步骤2: 当前图片数=${prevCount}, 准备发送提示词` });
 
           await submitPrompt(prompt);
 
+          safePost({ type: 'DEBUG', data: `[主循环] 步骤3: 提示词已发送, 等待生成完成...` });
           const ready = await waitForComplete(prevCount);
 
           if (stopped || !ready) {
+            safePost({ type: 'DEBUG', data: `[主循环] 等待结束: stopped=${stopped}, ready=${ready}` });
             safePost({ type: 'STOPPED', index: i });
             return;
           }
 
           safePost({ type: 'GENERATED', index: i });
+          safePost({ type: 'DEBUG', data: `[主循环] 第${i + 1}个生成完成!` });
 
           if (i < prompts.length - 1) {
+            safePost({ type: 'DEBUG', data: `[主循环] 等待${delay}秒后继续下一个...` });
             await sleep(delay * 1000);
+            safePost({ type: 'DEBUG', data: `[主循环] 等待结束, 准备第${i + 2}个` });
           }
         } catch (err) {
           safePost({ type: 'ERROR', message: err.message, index: i });
+          safePost({ type: 'DEBUG', data: `[主循环] 异常: ${err.message}\n${err.stack}` });
           return;
         }
       }
 
+      safePost({ type: 'DEBUG', data: `[主循环] 全部完成!` });
       safePost({ type: 'DONE', total: prompts.length });
     });
 

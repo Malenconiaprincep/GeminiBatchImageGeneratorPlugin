@@ -9,7 +9,10 @@
     "scripting"
   ],
   "host_permissions": [
-    "https://gemini.google.com/*"
+    "https://gemini.google.com/*",
+    "http://localhost:*/*",
+    "http://127.0.0.1:*/*",
+    "https://crossword-api.aikee.xyz/*"
   ],
   "action": {
     "default_popup": "popup.html"

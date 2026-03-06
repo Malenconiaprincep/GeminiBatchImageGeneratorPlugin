@@ -29,42 +29,79 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       try {
         const results = await chrome.scripting.executeScript({
           target: { tabId: message.tabId },
-          func: () => {
-            try {
-              const allImgs = document.querySelectorAll('img');
-              const chatHistory = document.getElementById('chat-history');
-              const chatImgs = chatHistory ? chatHistory.querySelectorAll('img') : [];
+          world: 'MAIN',
+          func: async () => {
+            const chatHistory = document.getElementById('chat-history');
+            const allImgs = document.querySelectorAll('img');
+            const chatImgs = chatHistory ? chatHistory.querySelectorAll('img') : [];
+            const source = chatImgs.length > 0 ? chatImgs : allImgs;
 
-              const urls = [];
-              const source = chatImgs.length > 0 ? chatImgs : allImgs;
-              for (const img of source) {
-                const src = img.src || img.getAttribute('src');
-                if (!src || src.startsWith('data:')) continue;
-                urls.push(src);
-              }
+            const originalUrls = [];
+            const base64List = [];
 
-              return {
-                success: urls.length > 0,
-                urls,
-                debug: 'page imgs: ' + allImgs.length + ', chat-history: ' + !!chatHistory + ', chat imgs: ' + chatImgs.length + ', valid: ' + urls.length
-              };
-            } catch (e) {
-              return { success: false, urls: [], debug: 'func error: ' + e.message };
+            for (const img of source) {
+              const src = img.src || img.getAttribute('src');
+              if (!src || src.startsWith('data:')) continue;
+              originalUrls.push(src);
+
+              let b64 = null;
+              try {
+                const resp = await fetch(src, { credentials: 'include' });
+                const blob = await resp.blob();
+                b64 = await new Promise((res, rej) => {
+                  const r = new FileReader();
+                  r.onloadend = () => res(r.result);
+                  r.onerror = rej;
+                  r.readAsDataURL(blob);
+                });
+              } catch (_) { }
+
+              base64List.push(b64 || src);
             }
+
+            const converted = base64List.filter(b => b.startsWith('data:')).length;
+            return {
+              success: originalUrls.length > 0,
+              urls: base64List,
+              originalUrls,
+              debug: `total: ${source.length}, valid: ${originalUrls.length}, base64: ${converted}`
+            };
           }
         });
 
-        const data = results && results[0] && results[0].result
-          ? results[0].result
-          : { success: false, urls: [], debug: 'no result' };
+        const data = results?.[0]?.result
+          || { success: false, urls: [], originalUrls: [], debug: 'no result' };
 
         await chrome.storage.local.set({ collectResult: data });
       } catch (err) {
         await chrome.storage.local.set({
-          collectResult: { success: false, urls: [], debug: 'bg catch: ' + err.message }
+          collectResult: { success: false, urls: [], originalUrls: [], debug: 'bg catch: ' + err.message }
         });
       }
       sendResponse({ done: true });
+    })();
+    return true;
+  }
+
+  if (message.type === 'PROXY_FETCH_FROM_STORAGE') {
+    (async () => {
+      try {
+        const { proxyRequest } = await chrome.storage.local.get('proxyRequest');
+        if (!proxyRequest) {
+          sendResponse({ ok: false, status: 0, body: '没有找到请求数据' });
+          return;
+        }
+        const resp = await fetch(proxyRequest.url, {
+          method: proxyRequest.method || 'POST',
+          headers: proxyRequest.headers || { 'Content-Type': 'application/json' },
+          body: proxyRequest.body,
+        });
+        const text = await resp.text();
+        await chrome.storage.local.remove('proxyRequest');
+        sendResponse({ ok: resp.ok, status: resp.status, body: text });
+      } catch (err) {
+        sendResponse({ ok: false, status: 0, body: err.message });
+      }
     })();
     return true;
   }
