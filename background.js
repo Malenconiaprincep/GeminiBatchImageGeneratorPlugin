@@ -24,55 +24,55 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  debugger
   if (message.type === 'COLLECT_IMAGES') {
     (async () => {
       try {
         const results = await chrome.scripting.executeScript({
           target: { tabId: message.tabId },
-          world: 'MAIN',
-          func: async () => {
+          func: () => {
             const chatHistory = document.getElementById('chat-history');
             const allImgs = document.querySelectorAll('img');
             const chatImgs = chatHistory ? chatHistory.querySelectorAll('img') : [];
             const source = chatImgs.length > 0 ? chatImgs : allImgs;
-
-            const originalUrls = [];
-            const base64List = [];
-
+            const urls = [];
             for (const img of source) {
               const src = img.src || img.getAttribute('src');
               if (!src || src.startsWith('data:')) continue;
-              originalUrls.push(src);
-
-              let b64 = null;
-              try {
-                const resp = await fetch(src, { credentials: 'include' });
-                const blob = await resp.blob();
-                b64 = await new Promise((res, rej) => {
-                  const r = new FileReader();
-                  r.onloadend = () => res(r.result);
-                  r.onerror = rej;
-                  r.readAsDataURL(blob);
-                });
-              } catch (_) { }
-
-              base64List.push(b64 || src);
+              urls.push(src);
             }
-
-            const converted = base64List.filter(b => b.startsWith('data:')).length;
-            return {
-              success: originalUrls.length > 0,
-              urls: base64List,
-              originalUrls,
-              debug: `total: ${source.length}, valid: ${originalUrls.length}, base64: ${converted}`
-            };
+            return urls;
           }
         });
 
-        const data = results?.[0]?.result
-          || { success: false, urls: [], originalUrls: [], debug: 'no result' };
+        const originalUrls = results?.[0]?.result || [];
+        const base64List = [];
 
-        await chrome.storage.local.set({ collectResult: data });
+        for (const url of originalUrls) {
+          try {
+            const resp = await fetch(url);
+            const blob = await resp.blob();
+            const reader = new FileReader();
+            const b64 = await new Promise((resolve, reject) => {
+              reader.onloadend = () => resolve(reader.result);
+              reader.onerror = reject;
+              reader.readAsDataURL(blob);
+            });
+            base64List.push(b64);
+          } catch (_) {
+            base64List.push(url);
+          }
+        }
+
+        const converted = base64List.filter(b => b.startsWith('data:')).length;
+        await chrome.storage.local.set({
+          collectResult: {
+            success: originalUrls.length > 0,
+            urls: base64List,
+            originalUrls,
+            debug: `valid: ${originalUrls.length}, base64: ${converted}`
+          }
+        });
       } catch (err) {
         await chrome.storage.local.set({
           collectResult: { success: false, urls: [], originalUrls: [], debug: 'bg catch: ' + err.message }
