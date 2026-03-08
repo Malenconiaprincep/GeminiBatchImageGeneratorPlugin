@@ -362,6 +362,15 @@ input[type="number"]:focus {
   font-family: 'SF Mono', Monaco, 'Cascadia Code', monospace;
 }
 
+.batch-item-path {
+  font-size: 10px;
+  color: #4a90d9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: 'SF Mono', Monaco, 'Cascadia Code', monospace;
+}
+
 .batch-item-remove {
   background: none;
   border: none;

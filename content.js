@@ -4,6 +4,7 @@ if (window.__gemini_batch_loaded__) {
   window.__gemini_batch_loaded__ = true;
 
   let stopped = false;
+  let downloadedUrls = new Set(); // 已下载过的图片URL，避免重复
   let activePort = null;
 
   function safePost(msg) {
@@ -213,6 +214,34 @@ if (window.__gemini_batch_loaded__) {
     return { success: urls.length > 0, count: urls.length, urls };
   }
 
+  // 收集新出现的图片并发送下载请求
+  function collectAndDownloadNewImages(promptIndex, promptText) {
+    const images = getResponseImages();
+    const newUrls = [];
+
+    for (const img of images) {
+      const src = img.src || img.getAttribute('src');
+      if (!src || src.startsWith('data:')) continue;
+      if (downloadedUrls.has(src)) continue;
+      downloadedUrls.add(src);
+      newUrls.push(src);
+    }
+
+    safePost({ type: 'DEBUG', data: `[下载] 发现 ${newUrls.length} 张新图片需要下载` });
+
+    for (let i = 0; i < newUrls.length; i++) {
+      chrome.runtime.sendMessage({
+        type: 'DOWNLOAD_IMAGE',
+        url: newUrls[i],
+        promptIndex,
+        imageIndex: i,
+        promptText: promptText || ''
+      });
+    }
+
+    return newUrls.length;
+  }
+
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === 'PING') {
       sendResponse({ pong: true });
@@ -279,6 +308,15 @@ if (window.__gemini_batch_loaded__) {
 
           safePost({ type: 'GENERATED', index: i });
           safePost({ type: 'DEBUG', data: `[主循环] 第${i + 1}个生成完成!` });
+
+          // 自动下载新图片
+          try {
+            const downloadCount = collectAndDownloadNewImages(i, prompt);
+            safePost({ type: 'DEBUG', data: `[主循环] 已请求下载 ${downloadCount} 张图片` });
+            safePost({ type: 'DOWNLOAD_PROGRESS', index: i, downloadCount });
+          } catch (dlErr) {
+            safePost({ type: 'DEBUG', data: `[主循环] 下载请求失败: ${dlErr.message}` });
+          }
 
           if (i < prompts.length - 1) {
             safePost({ type: 'DEBUG', data: `[主循环] 等待${delay}秒后继续下一个...` });

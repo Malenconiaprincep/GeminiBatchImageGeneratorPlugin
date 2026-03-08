@@ -1,3 +1,49 @@
+// === 全局状态 ===
+// 跟踪正在下载的文件: downloadId -> { promptIndex, imageIndex, promptText, url }
+const pendingDownloads = new Map();
+
+// 从提示词文本中提取单词
+function extractWordFromPrompt(promptText) {
+  if (!promptText) return 'unknown';
+  const firstLine = promptText.split('\n')[0].trim();
+  const subjectMatch = firstLine.match(/^\d+\.\s*Subject\s+(.+)/i);
+  if (subjectMatch) return subjectMatch[1].trim();
+  const numbered = firstLine.match(/^\d+\.\s*(.+)/);
+  return numbered ? numbered[1].trim() : firstLine.slice(0, 30);
+}
+
+// === 下载完成监听：获取本地文件路径，回填到 storage ===
+chrome.downloads.onChanged.addListener((delta) => {
+  if (delta.state && delta.state.current === 'complete') {
+    const info = pendingDownloads.get(delta.id);
+    if (info) {
+      chrome.downloads.search({ id: delta.id }, async (items) => {
+        if (items && items[0]) {
+          const filePath = items[0].filename;
+          console.log('[nanobanana] 下载完成, 本地路径:', filePath);
+
+          // 回填 localPath 到 storage 中对应的 item
+          try {
+            const { downloadedItems = [] } = await chrome.storage.local.get('downloadedItems');
+            const match = downloadedItems.find(
+              item => item.originalUrl === info.url && item.promptIndex === info.promptIndex && item.imageIndex === info.imageIndex
+            );
+            if (match) {
+              match.localPath = filePath;
+              await chrome.storage.local.set({ downloadedItems });
+              console.log('[nanobanana] 已回填本地路径:', filePath);
+            }
+          } catch (err) {
+            console.error('[nanobanana] 回填路径失败:', err.message);
+          }
+        }
+      });
+      pendingDownloads.delete(delta.id);
+    }
+  }
+});
+
+// === 消息处理 ===
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'GET_TAB_ID') {
     sendResponse({ tabId: sender.tab?.id });
@@ -24,7 +70,78 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  debugger
+  // === 下载图片 + 转 base64 + 存储 ===
+  if (message.type === 'DOWNLOAD_IMAGE') {
+    const { url, promptIndex, imageIndex, promptText } = message;
+    const timestamp = Date.now();
+    const sanitized = (promptText || '').replace(/[^a-zA-Z0-9\u4e00-\u9fff]/g, '_').slice(0, 30);
+    const filename = `gemini/${String(promptIndex + 1).padStart(3, '0')}_${sanitized}_${imageIndex || 0}_${timestamp}.png`;
+
+    // 步骤1: 下载到本地磁盘
+    chrome.downloads.download({
+      url: url,
+      filename: filename,
+      saveAs: false
+    }, (downloadId) => {
+      if (chrome.runtime.lastError) {
+        console.error('[nanobanana] 下载失败:', chrome.runtime.lastError.message, url);
+      } else {
+        console.log('[nanobanana] 开始下载:', downloadId, filename);
+        // 记录 downloadId, 等下载完成后 onChanged 回填本地路径
+        pendingDownloads.set(downloadId, { promptIndex, imageIndex, promptText, url });
+      }
+    });
+
+    // 步骤2: 同时从网络 fetch 图片 → 转 base64 → 存到 chrome.storage.local
+    (async () => {
+      try {
+        const resp = await fetch(url);
+        const blob = await resp.blob();
+        const reader = new FileReader();
+        const base64 = await new Promise((resolve, reject) => {
+          reader.onloadend = () => resolve(reader.result);
+          reader.onerror = reject;
+          reader.readAsDataURL(blob);
+        });
+
+        const word = extractWordFromPrompt(promptText);
+        const { downloadedItems = [] } = await chrome.storage.local.get('downloadedItems');
+        downloadedItems.push({
+          word,
+          flashcard_image: base64,
+          promptIndex,
+          imageIndex,
+          originalUrl: url,
+          localPath: '', // 下载完成后由 onChanged 回填
+          timestamp
+        });
+        await chrome.storage.local.set({ downloadedItems });
+        console.log('[nanobanana] base64 转换完成:', word, `(${Math.round(base64.length / 1024)}KB)`);
+      } catch (err) {
+        console.error('[nanobanana] base64 转换失败:', err.message);
+      }
+    })();
+
+    return false;
+  }
+
+  // === 清空已下载数据 ===
+  if (message.type === 'CLEAR_DOWNLOADED_ITEMS') {
+    chrome.storage.local.remove('downloadedItems');
+    sendResponse({ done: true });
+    return false;
+  }
+
+  // === 获取已下载数据 ===
+  if (message.type === 'GET_DOWNLOADED_ITEMS') {
+    (async () => {
+      const { downloadedItems = [] } = await chrome.storage.local.get('downloadedItems');
+      sendResponse({ items: downloadedItems });
+    })();
+    return true;
+  }
+
+  // === 收集页面图片 (旧的手动方式) ===
   if (message.type === 'COLLECT_IMAGES') {
     (async () => {
       try {
@@ -83,6 +200,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  // === 代理 fetch 请求 ===
   if (message.type === 'PROXY_FETCH_FROM_STORAGE') {
     (async () => {
       try {

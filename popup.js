@@ -88,6 +88,9 @@ btnStart.addEventListener('click', async () => {
   const delay = parseInt(delayInput.value, 10) || 5;
   chrome.storage.local.set({ savedPrompts: raw });
 
+  // 清空上一轮下载的数据
+  await chrome.runtime.sendMessage({ type: 'CLEAR_DOWNLOADED_ITEMS' });
+
   logEl.classList.remove('hidden');
   logContent.innerHTML = '';
   addLog(`共 ${prompts.length} 个提示词，间隔 ${delay} 秒`, 'info');
@@ -124,11 +127,16 @@ btnStart.addEventListener('click', async () => {
       case 'GENERATED':
         addLog(`✅ 第 ${msg.index + 1} 个已完成`, 'success');
         break;
+      case 'DOWNLOAD_PROGRESS':
+        addLog(`📥 第 ${msg.index + 1} 个：已下载 ${msg.downloadCount} 张图片到本地`, 'success');
+        break;
       case 'DONE':
         updateStatus('✅', '全部完成！', `共生成 ${msg.total} 张图片`, 100);
         addLog(`🎉 全部 ${msg.total} 个提示词已处理完成`, 'success');
         setRunning(false);
         port = null;
+        // 自动加载已下载的 base64 数据到批量面板
+        loadDownloadedItems();
         break;
       case 'ERROR':
         updateStatus('❌', '发生错误', msg.message);
@@ -163,6 +171,43 @@ btnStop.addEventListener('click', () => {
   }
 });
 
+// --- Load downloaded items from storage ---
+
+async function loadDownloadedItems() {
+  try {
+    const resp = await chrome.runtime.sendMessage({ type: 'GET_DOWNLOADED_ITEMS' });
+    const items = resp?.items || [];
+
+    if (items.length === 0) {
+      addLog('⚠️ 没有自动下载的图片数据', 'info');
+      return;
+    }
+
+    batchItems = items.map(item => ({
+      word: item.word,
+      flashcard_image: item.flashcard_image,
+      localPath: item.localPath || '',
+      originalUrl: item.originalUrl || ''
+    }));
+
+    batchPanel.classList.remove('hidden');
+    renderBatchList();
+
+    const withPath = items.filter(i => i.localPath).length;
+    const withBase64 = items.filter(i => i.flashcard_image?.startsWith('data:')).length;
+    addLog(`📦 已自动收集 ${items.length} 张图片 (base64: ${withBase64}, 本地路径: ${withPath})`, 'success');
+
+    // 显示本地路径信息
+    items.forEach((item, i) => {
+      if (item.localPath) {
+        addLog(`  📁 ${item.word}: ${item.localPath}`, 'info');
+      }
+    });
+  } catch (err) {
+    addLog(`加载下载数据失败: ${err.message}`, 'error');
+  }
+}
+
 // --- Extract word from prompt text ---
 
 function extractWord(promptText) {
@@ -192,12 +237,17 @@ function renderBatchList() {
       ? `data:image (${Math.round(item.flashcard_image.length / 1024)}KB)`
       : item.flashcard_image;
 
+    const pathDisplay = item.localPath
+      ? `<span class="batch-item-path" title="${item.localPath}">📁 ${item.localPath.split('/').pop()}</span>`
+      : '';
+
     el.innerHTML = `
       <span class="batch-item-index">${i + 1}</span>
       <img class="batch-item-thumb" src="${item.flashcard_image}" alt="${item.word}" referrerpolicy="no-referrer" />
       <div class="batch-item-info">
         <span class="batch-item-word">${item.word}</span>
         <span class="batch-item-url" title="${urlDisplay}">${urlDisplay}</span>
+        ${pathDisplay}
       </div>
       <button class="batch-item-remove" data-idx="${i}" title="移除">✕</button>
     `;
