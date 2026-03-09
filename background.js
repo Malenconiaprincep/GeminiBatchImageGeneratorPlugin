@@ -1,3 +1,8 @@
+// 点击扩展图标时打开右侧边栏（不会因点击页面而关闭）
+chrome.sidePanel
+  .setPanelBehavior({ openPanelOnActionClick: true })
+  .catch((err) => console.error('[nanobanana] setPanelBehavior:', err));
+
 // === 全局状态 ===
 // 跟踪正在下载的文件: downloadId -> { promptIndex, imageIndex, promptText, url }
 const pendingDownloads = new Map();

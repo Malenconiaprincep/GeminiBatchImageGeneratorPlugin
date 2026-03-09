@@ -5,7 +5,9 @@
 }
 
 body {
-  width: 400px;
+  min-width: 320px;
+  width: 100%;
+  max-width: 480px;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   background: #1a1a2e;
   color: #e0e0e0;
@@ -132,6 +134,23 @@ input[type="number"]:focus {
 .btn-export:hover:not(:disabled) {
   background: linear-gradient(135deg, #3ddb80, #2ecc71);
   transform: translateY(-1px);
+}
+
+.resume-panel {
+  background: #16213e;
+  border-radius: 8px;
+  padding: 12px;
+  border: 1px solid #f39c12;
+}
+
+.resume-panel.hidden {
+  display: none;
+}
+
+.resume-message {
+  font-size: 13px;
+  color: #e0e0e0;
+  margin-bottom: 10px;
 }
 
 .urls-panel {

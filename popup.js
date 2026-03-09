@@ -22,9 +22,16 @@ const batchCount = document.getElementById('batch-count');
 const apiUrlInput = document.getElementById('api-url');
 const btnSubmitBatch = document.getElementById('btn-submit-batch');
 
-let batchItems = [];
+const resumePanel = document.getElementById('resume-panel');
+const resumeIndexEl = document.getElementById('resume-index');
+const resumeIndexBtnEl = document.getElementById('resume-index-btn');
+const btnResume = document.getElementById('btn-resume');
+const btnResumeCancel = document.getElementById('btn-resume-cancel');
 
+let batchItems = [];
 let port = null;
+let autoResumeTimer = null;
+const AUTO_RESUME_DELAY_MS = 3000;
 
 async function ensureContentScript(tabId) {
   try {
@@ -64,39 +71,70 @@ function setRunning(running) {
 
 // --- Restore saved data ---
 
-chrome.storage.local.get(['savedPrompts'], (result) => {
+chrome.storage.local.get(['savedPrompts', 'resumeBatch'], (result) => {
   if (result.savedPrompts) {
     promptsTextarea.value = result.savedPrompts;
   }
+  if (result.resumeBatch) {
+    showResumePanel(result.resumeBatch, true);
+  }
 });
+
+function showResumePanel(data, autoResume = true) {
+  if (autoResumeTimer) {
+    clearTimeout(autoResumeTimer);
+    autoResumeTimer = null;
+  }
+  const n = data.index + 1;
+  resumeIndexEl.textContent = n;
+  resumeIndexBtnEl.textContent = n;
+  resumePanel.classList.remove('hidden');
+  if (autoResume && data.prompts && data.prompts.length > 0) {
+    autoResumeTimer = setTimeout(() => {
+      autoResumeTimer = null;
+      doResumeBatch();
+    }, AUTO_RESUME_DELAY_MS);
+    addLog(`${AUTO_RESUME_DELAY_MS / 1000} 秒后自动从第 ${n} 条继续...`, 'info');
+  }
+}
+
+function hideResumePanel() {
+  if (autoResumeTimer) {
+    clearTimeout(autoResumeTimer);
+    autoResumeTimer = null;
+  }
+  resumePanel.classList.add('hidden');
+}
+
+async function doResumeBatch() {
+  const result = await chrome.storage.local.get('resumeBatch');
+  const data = result.resumeBatch;
+  if (!data || !Array.isArray(data.prompts) || data.prompts.length === 0) {
+    hideResumePanel();
+    return;
+  }
+  await chrome.storage.local.remove('resumeBatch');
+  hideResumePanel();
+  addLog('正在自动从第 ' + (data.index + 1) + ' 条继续...', 'info');
+  await startBatch(data.prompts, data.delay || 5, data.index);
+}
 
 // --- Batch generation ---
 
-btnStart.addEventListener('click', async () => {
-  const raw = promptsTextarea.value.trim();
-  if (!raw) {
-    updateStatus('⚠️', '请输入提示词', '至少输入一个提示词');
-    return;
+async function startBatch(prompts, delay, startIndex = 0) {
+  if (startIndex === 0) {
+    await chrome.storage.local.remove('resumeBatch');
   }
-
-  const prompts = raw.split(/\n\s*\n/).map(b => b.trim()).filter(Boolean);
-  if (prompts.length === 0) {
-    updateStatus('⚠️', '请输入提示词', '至少输入一个提示词');
-    return;
-  }
-
-  const delay = parseInt(delayInput.value, 10) || 5;
-  chrome.storage.local.set({ savedPrompts: raw });
-
-  // 清空上一轮下载的数据
-  await chrome.runtime.sendMessage({ type: 'CLEAR_DOWNLOADED_ITEMS' });
+  hideResumePanel();
 
   logEl.classList.remove('hidden');
-  logContent.innerHTML = '';
-  addLog(`共 ${prompts.length} 个提示词，间隔 ${delay} 秒`, 'info');
+  if (startIndex === 0) {
+    logContent.innerHTML = '';
+  }
+  addLog(`共 ${prompts.length} 个提示词，从第 ${startIndex + 1} 条开始，间隔 ${delay} 秒`, 'info');
 
   setRunning(true);
-  updateStatus('🚀', '正在启动...', `共 ${prompts.length} 个提示词`, 0);
+  updateStatus('🚀', '正在启动...', `共 ${prompts.length} 个，从第 ${startIndex + 1} 条开始`, 0);
 
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 
@@ -130,12 +168,19 @@ btnStart.addEventListener('click', async () => {
       case 'DOWNLOAD_PROGRESS':
         addLog(`📥 第 ${msg.index + 1} 个：已下载 ${msg.downloadCount} 张图片到本地`, 'success');
         break;
+      case 'RETRY':
+        updateStatus('🔄', `第 ${msg.index + 1} 条重试中`, `检测到「你已让系统停止这条回答」(${msg.retries}/${msg.maxRetries})`);
+        addLog(`🔄 第 ${msg.index + 1} 条将重试 (${msg.retries}/${msg.maxRetries})`, 'info');
+        break;
+      case 'REFRESH_AND_RESUME':
+        updateStatus('🔄', '正在刷新页面...', `将从第 ${msg.index + 1} 条继续`);
+        addLog(`页面将刷新，刷新后请点击「从第 ${msg.index + 1} 条继续」`, 'info');
+        break;
       case 'DONE':
         updateStatus('✅', '全部完成！', `共生成 ${msg.total} 张图片`, 100);
         addLog(`🎉 全部 ${msg.total} 个提示词已处理完成`, 'success');
         setRunning(false);
         port = null;
-        // 自动加载已下载的 base64 数据到批量面板
         loadDownloadedItems();
         break;
       case 'ERROR':
@@ -159,9 +204,46 @@ btnStart.addEventListener('click', async () => {
     }
     setRunning(false);
     port = null;
+    chrome.storage.local.get('resumeBatch', (res) => {
+      if (res.resumeBatch) showResumePanel(res.resumeBatch, true);
+    });
   });
 
-  port.postMessage({ type: 'START', prompts, delay });
+  port.postMessage({ type: 'START', prompts, delay, startIndex });
+}
+
+btnStart.addEventListener('click', async () => {
+  const raw = promptsTextarea.value.trim();
+  if (!raw) {
+    updateStatus('⚠️', '请输入提示词', '至少输入一个提示词');
+    return;
+  }
+
+  const prompts = raw.split(/\n\s*\n/).map(b => b.trim()).filter(Boolean);
+  if (prompts.length === 0) {
+    updateStatus('⚠️', '请输入提示词', '至少输入一个提示词');
+    return;
+  }
+
+  const delay = parseInt(delayInput.value, 10) || 5;
+  chrome.storage.local.set({ savedPrompts: raw });
+
+  await chrome.runtime.sendMessage({ type: 'CLEAR_DOWNLOADED_ITEMS' });
+
+  await startBatch(prompts, delay, 0);
+});
+
+btnResume.addEventListener('click', async () => {
+  if (autoResumeTimer) {
+    clearTimeout(autoResumeTimer);
+    autoResumeTimer = null;
+  }
+  await doResumeBatch();
+});
+
+btnResumeCancel.addEventListener('click', () => {
+  chrome.storage.local.remove('resumeBatch');
+  hideResumePanel();
 });
 
 btnStop.addEventListener('click', () => {

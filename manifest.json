@@ -7,7 +7,8 @@
     "storage",
     "activeTab",
     "scripting",
-    "downloads"
+    "downloads",
+    "sidePanel"
   ],
   "host_permissions": [
     "https://gemini.google.com/*",
@@ -19,7 +20,10 @@
     "https://crossword-api.aikee.xyz/*"
   ],
   "action": {
-    "default_popup": "popup.html"
+    "default_title": "打开 Gemini 批量生成面板"
+  },
+  "side_panel": {
+    "default_path": "popup.html"
   },
   "content_scripts": [
     {

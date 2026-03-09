@@ -31,6 +31,14 @@
         <button id="btn-stop" class="btn btn-danger" disabled>⏹ 停止</button>
       </div>
 
+      <div id="resume-panel" class="resume-panel hidden">
+        <p class="resume-message">第 <span id="resume-index">1</span> 条重试 2 次仍失败，已刷新页面</p>
+        <div class="actions">
+          <button id="btn-resume" class="btn btn-primary">从第 <span id="resume-index-btn">1</span> 条继续</button>
+          <button id="btn-resume-cancel" class="btn btn-export">取消</button>
+        </div>
+      </div>
+
       <div class="actions">
         <button id="btn-export" class="btn btn-export">📥 获取图片链接</button>
       </div>
