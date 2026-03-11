@@ -126,6 +126,17 @@ if (window.__gemini_batch_loaded__) {
     return false;
   }
 
+  /** 是否出现「Loading...」/「Nano Banana」等存图中的提示 — 此时 Gemini 尚未存完，不能算完成 */
+  function hasGeminiSavingIndicator() {
+    const bodyText = (document.body && document.body.innerText) || '';
+    if (/Loading\s*Nano\s*Banana|Loading\s*\.\.\./i.test(bodyText)) return true;
+    const statusNodes = document.querySelectorAll('[role="status"], [aria-live], [class*="loading"], [class*="Loading"]');
+    for (const el of statusNodes) {
+      if (el.offsetParent != null && el.textContent && /Loading|Nano\s*Banana/i.test(el.textContent)) return true;
+    }
+    return false;
+  }
+
   /** 是否出现「你已让系统停止这条回答」— 当前这条生成被中止，需要重试 */
   function hasStoppedDraftMessage() {
     const el =
@@ -276,8 +287,12 @@ if (window.__gemini_batch_loaded__) {
           if (elapsed() % 4 < 2) {
             safePost({ type: 'DEBUG', data: `[waitForComplete] 停止已消失 (${elapsed()}s) 当前${currentImageCount}张, 基准${countWhenStopFirstGone}张, 继续等新图或${MIN_IMAGE_WAIT_MS / 1000}s...` });
           }
+        } else if (hasGeminiSavingIndicator()) {
+          if (elapsed() % 6 < 2) {
+            safePost({ type: 'DEBUG', data: '[waitForComplete] 新图已出现但仍在存图(Loading...)，等 Gemini 存完再进入稳定期' });
+          }
         } else {
-          safePost({ type: 'DEBUG', data: `[waitForComplete] 停止按钮已消失且新图片已出现, 等待${SETTLE_MS / 1000}s稳定期... (${elapsed()}s)` });
+          safePost({ type: 'DEBUG', data: `[waitForComplete] 停止按钮已消失且新图片已出现、存图已结束, 等待${SETTLE_MS / 1000}s稳定期... (${elapsed()}s)` });
           await sleep(SETTLE_MS);
           if (stopped) {
             safePost({ type: 'DEBUG', data: `[waitForComplete] 稳定期内因用户停止而退出 (${elapsed()}s)` });
@@ -295,11 +310,14 @@ if (window.__gemini_batch_loaded__) {
             safePost({ type: 'DEBUG', data: '[waitForComplete] 稳定期内检测到「你已让系统停止这条回答」，当前条将重试' });
             throw new Error(RETRY_CURRENT_PROMPT);
           }
-          if (!hasStopButton() && isInputReady()) {
-            safePost({ type: 'DEBUG', data: `[waitForComplete] 确认生成完成（新图片已出现）! 总耗时${elapsed()}s` });
+          if (hasGeminiSavingIndicator()) {
+            safePost({ type: 'DEBUG', data: '[waitForComplete] 检测到仍在存图(Loading...)，等 Gemini 存完再确认完成' });
+          } else if (!hasStopButton() && isInputReady()) {
+            safePost({ type: 'DEBUG', data: `[waitForComplete] 确认生成完成（新图片已出现且存图结束）! 总耗时${elapsed()}s` });
             return true;
+          } else {
+            safePost({ type: 'DEBUG', data: '[waitForComplete] 稳定期内状态变化, 继续等待...' });
           }
-          safePost({ type: 'DEBUG', data: '[waitForComplete] 稳定期内状态变化, 继续等待...' });
         }
       }
 
