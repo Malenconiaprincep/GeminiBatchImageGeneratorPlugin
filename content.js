@@ -471,8 +471,28 @@ if (window.__gemini_batch_loaded__) {
 
           if (onePerRefresh && i < prompts.length - 1) {
             const POST_IMAGE_WAIT_MS = 14000;
-            safePost({ type: 'DEBUG', data: `[主循环] 每张后刷新模式：等待${POST_IMAGE_WAIT_MS / 1000}s让 Gemini 存图后再刷新...` });
+            const WAIT_SAVING_GONE_MS = 90000;
+            const POLL_SAVING_MS = 2000;
             safePost({ type: 'REFRESH_AND_RESUME', index: i + 1, total: prompts.length });
+            // 先等「Loading Nano Banana...」消失，否则刷新会丢图
+            let waited = 0;
+            while (hasGeminiSavingIndicator() && waited < WAIT_SAVING_GONE_MS && !stopped) {
+              if (waited > 0 && waited % 6 < 2) {
+                safePost({ type: 'DEBUG', data: `[主循环] 等待存图提示消失再刷新... (已等${waited / 1000}s)` });
+              }
+              await sleep(POLL_SAVING_MS);
+              waited += POLL_SAVING_MS;
+            }
+            if (stopped) {
+              safePost({ type: 'DEBUG', data: '[主循环] 等待存图期间用户停止，取消刷新' });
+              return;
+            }
+            if (waited >= WAIT_SAVING_GONE_MS && hasGeminiSavingIndicator()) {
+              safePost({ type: 'DEBUG', data: '[主循环] 存图提示超时未消失，仍将等待固定时间后刷新' });
+            } else if (waited > 0) {
+              safePost({ type: 'DEBUG', data: `[主循环] 存图提示已消失 (等了${waited / 1000}s)，再等${POST_IMAGE_WAIT_MS / 1000}s后刷新` });
+            }
+            safePost({ type: 'DEBUG', data: `[主循环] 每张后刷新模式：再等${POST_IMAGE_WAIT_MS / 1000}s后刷新...` });
             await sleep(POST_IMAGE_WAIT_MS);
             if (stopped) {
               safePost({ type: 'DEBUG', data: '[主循环] 等待存图期间用户停止，取消刷新' });
