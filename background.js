@@ -154,23 +154,39 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           target: { tabId: message.tabId },
           func: () => {
             const chatHistory = document.getElementById('chat-history');
-            const allImgs = document.querySelectorAll('img');
-            const chatImgs = chatHistory ? chatHistory.querySelectorAll('img') : [];
-            const source = chatImgs.length > 0 ? chatImgs : allImgs;
-            const urls = [];
-            for (const img of source) {
-              const src = img.src || img.getAttribute('src');
-              if (!src || src.startsWith('data:')) continue;
-              urls.push(src);
+            const root = chatHistory || document.body;
+            const subjectRe = /^\d+\.\s*Subject\s+\S+/;
+            const allElements = root.querySelectorAll('*');
+            const promptBlocks = [];
+            for (const el of allElements) {
+              const text = (el.innerText || el.textContent || '').trim();
+              const firstLine = text.split(/\n/)[0] ? text.split(/\n/)[0].trim() : '';
+              if (!firstLine || !subjectRe.test(firstLine)) continue;
+              const isMinimal = !Array.from(el.querySelectorAll('*')).some(child => {
+                const t = (child.innerText || child.textContent || '').trim();
+                const fl = t.split(/\n/)[0] ? t.split(/\n/)[0].trim() : '';
+                return fl && subjectRe.test(fl);
+              });
+              if (isMinimal) promptBlocks.push(el);
             }
-            return urls;
+            promptBlocks.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1);
+            const orderedPrompts = promptBlocks.map(el => (el.innerText || el.textContent || '').trim());
+            const allImgs = root.querySelectorAll('img');
+            const orderedUrls = [];
+            for (const img of allImgs) {
+              const src = img.src || img.getAttribute('src');
+              if (src && !src.startsWith('data:')) orderedUrls.push(src);
+            }
+            return orderedUrls.map((url, i) => ({ url, promptText: orderedPrompts[i] || '' }));
           }
         });
 
-        const originalUrls = results?.[0]?.result || [];
+        const pairs = results?.[0]?.result || [];
         const base64List = [];
+        const promptTexts = [];
 
-        for (const url of originalUrls) {
+        for (const { url, promptText } of pairs) {
+          promptTexts.push(promptText || '');
           try {
             const resp = await fetch(url);
             const blob = await resp.blob();
@@ -189,15 +205,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const converted = base64List.filter(b => b.startsWith('data:')).length;
         await chrome.storage.local.set({
           collectResult: {
-            success: originalUrls.length > 0,
+            success: pairs.length > 0,
             urls: base64List,
-            originalUrls,
-            debug: `valid: ${originalUrls.length}, base64: ${converted}`
+            originalUrls: pairs.map(p => p.url),
+            promptTexts,
+            debug: `valid: ${pairs.length}, base64: ${converted}`
           }
         });
       } catch (err) {
         await chrome.storage.local.set({
-          collectResult: { success: false, urls: [], originalUrls: [], debug: 'bg catch: ' + err.message }
+          collectResult: { success: false, urls: [], originalUrls: [], promptTexts: [], debug: 'bg catch: ' + err.message }
         });
       }
       sendResponse({ done: true });

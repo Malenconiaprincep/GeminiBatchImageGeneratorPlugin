@@ -94,6 +94,38 @@ if (window.__gemini_batch_loaded__) {
     return false;
   }
 
+  /** 是否出现页面级错误提示（如 Something went wrong、出错了、rate limit 等），需要刷新后继续 */
+  function hasGeminiPageError() {
+    const bodyText = (document.body && document.body.innerText) || '';
+    const lower = bodyText.toLowerCase();
+    const errorPhrases = [
+      'something went wrong',
+      '出了点问题',
+      '出错了',
+      '出错了，',
+      'went wrong',
+      'rate limit',
+      'quota',
+      'try again later',
+      '请稍后再试',
+      '503',
+      '502',
+      '429',
+      'overloaded'
+    ];
+    for (const phrase of errorPhrases) {
+      if (lower.includes(phrase)) return true;
+    }
+    const alertNodes = document.querySelectorAll('[role="alert"], [class*="error"], [class*="snack"], [class*="toast"]');
+    for (const el of alertNodes) {
+      if (el.offsetParent != null && el.textContent) {
+        const t = el.textContent.toLowerCase();
+        if (errorPhrases.some(p => t.includes(p))) return true;
+      }
+    }
+    return false;
+  }
+
   /** 是否出现「你已让系统停止这条回答」— 当前这条生成被中止，需要重试 */
   function hasStoppedDraftMessage() {
     const el =
@@ -150,6 +182,10 @@ if (window.__gemini_batch_loaded__) {
         safePost({ type: 'DEBUG', data: '[waitForInputReady] 检测到 1013 限制提示，将刷新页面' });
         throw new Error(REFRESH_1013);
       }
+      if (hasGeminiPageError()) {
+        safePost({ type: 'DEBUG', data: '[waitForInputReady] 检测到页面错误提示，将刷新页面' });
+        throw new Error(REFRESH_1013);
+      }
       checkCount++;
       if (isInputReady()) {
         safePost({ type: 'DEBUG', data: `[waitForInputReady] 输入框就绪 (第${checkCount}次检查, ${Date.now() - start}ms)` });
@@ -186,6 +222,10 @@ if (window.__gemini_batch_loaded__) {
         safePost({ type: 'DEBUG', data: '[waitForComplete] 检测到 Gemini 1013 限制提示，将刷新页面' });
         throw new Error(REFRESH_1013);
       }
+      if (hasGeminiPageError()) {
+        safePost({ type: 'DEBUG', data: '[waitForComplete] 阶段1 检测到页面错误提示，将刷新页面' });
+        throw new Error(REFRESH_1013);
+      }
       const stopBtn = hasStopButton();
       const inputReady = isInputReady();
       const newImages = getResponseImageCount() > initialImageCount;
@@ -211,6 +251,10 @@ if (window.__gemini_batch_loaded__) {
         safePost({ type: 'DEBUG', data: '[waitForComplete] 检测到 Gemini 1013 限制提示，将刷新页面' });
         throw new Error(REFRESH_1013);
       }
+      if (hasGeminiPageError()) {
+        safePost({ type: 'DEBUG', data: '[waitForComplete] 阶段2 检测到页面错误提示，将刷新页面' });
+        throw new Error(REFRESH_1013);
+      }
       if (hasStoppedDraftMessage()) {
         safePost({ type: 'DEBUG', data: '[waitForComplete] 检测到「你已让系统停止这条回答」，当前条将重试' });
         throw new Error(RETRY_CURRENT_PROMPT);
@@ -225,6 +269,10 @@ if (window.__gemini_batch_loaded__) {
         }
         if (hasGemini1013Tip()) {
           safePost({ type: 'DEBUG', data: '[waitForComplete] 稳定期内检测到 1013 限制，将刷新页面' });
+          throw new Error(REFRESH_1013);
+        }
+        if (hasGeminiPageError()) {
+          safePost({ type: 'DEBUG', data: '[waitForComplete] 稳定期内检测到页面错误，将刷新页面' });
           throw new Error(REFRESH_1013);
         }
         if (hasStoppedDraftMessage()) {
@@ -323,10 +371,10 @@ if (window.__gemini_batch_loaded__) {
 
       if (msg.type !== 'START') return;
 
-      const { prompts, delay, startIndex: msgStartIndex } = msg;
+      const { prompts, delay, startIndex: msgStartIndex, onePerRefresh } = msg;
       const startIndex = typeof msgStartIndex === 'number' && msgStartIndex >= 0 ? msgStartIndex : 0;
 
-      safePost({ type: 'DEBUG', data: `[主循环] 开始批量生成, 共${prompts.length}个, 从第${startIndex + 1}条开始, 间隔${delay}秒` });
+      safePost({ type: 'DEBUG', data: `[主循环] 开始批量生成, 共${prompts.length}个, 从第${startIndex + 1}条开始, 间隔${delay}秒${onePerRefresh ? ', 每张后刷新' : ''}` });
 
       const MAX_RETRIES_PER_PROMPT = 2; // 每条最多尝试次数（含首次，即最多重试 1 次）
       const retryCountByIndex = {};
@@ -342,6 +390,15 @@ if (window.__gemini_batch_loaded__) {
         if (hasGemini1013Tip()) {
           const resumeFrom = Math.max(0, i - 1);
           safePost({ type: 'DEBUG', data: `[主循环] 检测到 1013 限制，刷新后从第${resumeFrom + 1}条继续` });
+          safePost({ type: 'REFRESH_AND_RESUME', index: resumeFrom, total: prompts.length });
+          chrome.storage.local.set({ resumeBatch: { index: resumeFrom, prompts, delay } }, () => {
+            window.location.reload();
+          });
+          return;
+        }
+        if (hasGeminiPageError()) {
+          const resumeFrom = Math.max(0, i - 1);
+          safePost({ type: 'DEBUG', data: `[主循环] 检测到页面错误提示，刷新后从第${resumeFrom + 1}条继续` });
           safePost({ type: 'REFRESH_AND_RESUME', index: resumeFrom, total: prompts.length });
           chrome.storage.local.set({ resumeBatch: { index: resumeFrom, prompts, delay } }, () => {
             window.location.reload();
@@ -377,6 +434,15 @@ if (window.__gemini_batch_loaded__) {
           safePost({ type: 'GENERATED', index: i });
           safePost({ type: 'DEBUG', data: `[主循环] 第${i + 1}个生成完成!` });
 
+          if (onePerRefresh && i < prompts.length - 1) {
+            safePost({ type: 'DEBUG', data: `[主循环] 每张后刷新模式：保存进度，刷新后从第${i + 2}条继续` });
+            safePost({ type: 'REFRESH_AND_RESUME', index: i + 1, total: prompts.length });
+            chrome.storage.local.set({ resumeBatch: { index: i + 1, prompts, delay, onePerRefresh: true } }, () => {
+              window.location.reload();
+            });
+            return;
+          }
+
           if (i < prompts.length - 1) {
             safePost({ type: 'DEBUG', data: `[主循环] 等待${delay}秒后继续下一个...` });
             await sleep(delay * 1000);
@@ -408,8 +474,13 @@ if (window.__gemini_batch_loaded__) {
             });
             return;
           }
+          // 其它错误也拦截：刷新页面并保存进度，用户可点击「从第 N 条继续」
           safePost({ type: 'ERROR', message: err.message, index: i });
-          safePost({ type: 'DEBUG', data: `[主循环] 停止原因: 发生异常 - ${err.message}\n${err.stack}` });
+          safePost({ type: 'DEBUG', data: `[主循环] 发生异常，将刷新页面并从第${i + 1}条继续 - ${err.message}\n${err.stack}` });
+          safePost({ type: 'REFRESH_AND_RESUME', index: i, total: prompts.length });
+          chrome.storage.local.set({ resumeBatch: { index: i, prompts, delay } }, () => {
+            window.location.reload();
+          });
           return;
         }
       }

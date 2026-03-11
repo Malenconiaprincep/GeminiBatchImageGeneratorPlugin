@@ -27,6 +27,7 @@ const resumeIndexEl = document.getElementById('resume-index');
 const resumeIndexBtnEl = document.getElementById('resume-index-btn');
 const btnResume = document.getElementById('btn-resume');
 const btnResumeCancel = document.getElementById('btn-resume-cancel');
+const onePerRefreshCheckbox = document.getElementById('one-per-refresh');
 
 let batchItems = [];
 let port = null;
@@ -116,12 +117,12 @@ async function doResumeBatch() {
   await chrome.storage.local.remove('resumeBatch');
   hideResumePanel();
   addLog('正在自动从第 ' + (data.index + 1) + ' 条继续...', 'info');
-  await startBatch(data.prompts, data.delay || 5, data.index);
+  await startBatch(data.prompts, data.delay || 5, data.index, data.onePerRefresh);
 }
 
 // --- Batch generation ---
 
-async function startBatch(prompts, delay, startIndex = 0) {
+async function startBatch(prompts, delay, startIndex = 0, onePerRefresh = false) {
   if (startIndex === 0) {
     await chrome.storage.local.remove('resumeBatch');
   }
@@ -131,7 +132,7 @@ async function startBatch(prompts, delay, startIndex = 0) {
   if (startIndex === 0) {
     logContent.innerHTML = '';
   }
-  addLog(`共 ${prompts.length} 个提示词，从第 ${startIndex + 1} 条开始，间隔 ${delay} 秒`, 'info');
+  addLog(`共 ${prompts.length} 个提示词，从第 ${startIndex + 1} 条开始，间隔 ${delay} 秒${onePerRefresh ? '，每张后刷新' : ''}`, 'info');
 
   setRunning(true);
   updateStatus('🚀', '正在启动...', `共 ${prompts.length} 个，从第 ${startIndex + 1} 条开始`, 0);
@@ -209,7 +210,7 @@ async function startBatch(prompts, delay, startIndex = 0) {
     });
   });
 
-  port.postMessage({ type: 'START', prompts, delay, startIndex });
+  port.postMessage({ type: 'START', prompts, delay, startIndex, onePerRefresh: !!onePerRefresh });
 }
 
 btnStart.addEventListener('click', async () => {
@@ -219,18 +220,19 @@ btnStart.addEventListener('click', async () => {
     return;
   }
 
-  const prompts = raw.split(/\n\s*\n/).map(b => b.trim()).filter(Boolean);
+  const prompts = parsePromptBlocks(raw);
   if (prompts.length === 0) {
     updateStatus('⚠️', '请输入提示词', '至少输入一个提示词');
     return;
   }
 
   const delay = parseInt(delayInput.value, 10) || 5;
+  const onePerRefresh = onePerRefreshCheckbox ? onePerRefreshCheckbox.checked : false;
   chrome.storage.local.set({ savedPrompts: raw });
 
   await chrome.runtime.sendMessage({ type: 'CLEAR_DOWNLOADED_ITEMS' });
 
-  await startBatch(prompts, delay, 0);
+  await startBatch(prompts, delay, 0, onePerRefresh);
 });
 
 btnResume.addEventListener('click', async () => {
@@ -290,14 +292,24 @@ async function loadDownloadedItems() {
   }
 }
 
-// --- Extract word from prompt text ---
+// --- 按「序号. Subject 单词」分块，与 crossword-api 一致，避免按空行拆成 60 条 ---
+function parsePromptBlocks(rawResult) {
+  if (!rawResult || !rawResult.trim()) return [];
+  return rawResult
+    .split(/\n(?=\d+\.\s+Subject\s+)/)
+    .map(s => s.trim())
+    .filter(s => /^\d+\.\s+Subject\s+/.test(s));
+}
 
+// --- Extract word from prompt text（仅认「数字. Subject 单词」格式，避免误用「你说」等界面文案）---
 function extractWord(promptText) {
+  if (!promptText || typeof promptText !== 'string') return '';
   const firstLine = promptText.split('\n')[0].trim();
   const subjectMatch = firstLine.match(/^\d+\.\s*Subject\s+(.+)/i);
-  if (subjectMatch) return subjectMatch[1].trim();
-  const numbered = firstLine.match(/^\d+\.\s*(.+)/);
-  return numbered ? numbered[1].trim() : firstLine.slice(0, 30);
+  const word = subjectMatch ? subjectMatch[1].trim() : (firstLine.match(/^\d+\.\s*(.+)/) || [])[1]?.trim() || firstLine.slice(0, 30);
+  if (!word) return '';
+  if (/[\u4e00-\u9fff]/.test(word)) return '';
+  return word;
 }
 
 // --- Render batch items list ---
@@ -375,6 +387,7 @@ btnExport.addEventListener('click', async () => {
     if (response?.success && response.urls?.length > 0) {
       const base64List = response.urls;
       const originalUrls = response.originalUrls || response.urls;
+      const promptTexts = response.promptTexts || [];
       const convertedCount = base64List.filter(b => b.startsWith('data:')).length;
 
       urlsPanel.classList.remove('hidden');
@@ -384,17 +397,20 @@ btnExport.addEventListener('click', async () => {
       addLog(`✅ 获取到 ${originalUrls.length} 个图片，${convertedCount} 个已转 base64`, 'success');
 
       const raw = promptsTextarea.value.trim();
-      const prompts = raw.split(/\n\s*\n/).map(b => b.trim()).filter(Boolean);
+      const prompts = parsePromptBlocks(raw);
 
       batchItems = [];
       for (let i = 0; i < base64List.length; i++) {
-        const word = i < prompts.length ? extractWord(prompts[i]) : `UNKNOWN_${i + 1}`;
-        batchItems.push({ word, flashcard_image: base64List[i] });
+        const textFromDom = promptTexts[i];
+        const word = textFromDom
+          ? extractWord(textFromDom)
+          : (i < prompts.length ? extractWord(prompts[i]) : `UNKNOWN_${i + 1}`);
+        batchItems.push({ word: word || `UNKNOWN_${i + 1}`, flashcard_image: base64List[i] });
       }
 
       batchPanel.classList.remove('hidden');
       renderBatchList();
-      addLog(`✅ 已配对 ${batchItems.length} 组单词-图片数据`, 'success');
+      addLog(`✅ 已按「图上/上文提示词」配对 ${batchItems.length} 组单词-图片（避免跳数错位）`, 'success');
     } else {
       updateStatus('⚠️', '没有找到图片', response?.debug || '请先生成图片后再获取');
       addLog(`未找到图片 (${response?.debug || '无详情'})`, 'error');
