@@ -240,8 +240,11 @@ if (window.__gemini_batch_loaded__) {
       safePost({ type: 'DEBUG', data: `[waitForComplete] ${START_TIMEOUT_MS / 1000}s内未检测到处理开始，强制进入阶段2` });
     }
 
-    // 阶段2: 轮询等待停止按钮消失 + 输入框恢复可用；若出现「你已让系统停止这条回答」则要求重试
-    safePost({ type: 'DEBUG', data: '[waitForComplete] 阶段2: 等待生成完成(停止按钮消失)...' });
+    // 阶段2: 轮询等待停止按钮消失 + 输入框恢复可用 + 新图片出现（以「停止消失时」的图片数为基准，避免历史 20 张导致 当前1张 永远不>20）
+    safePost({ type: 'DEBUG', data: '[waitForComplete] 阶段2: 等待生成完成(停止按钮消失+新图出现)...' });
+    let countWhenStopFirstGone = null;
+    let stopGoneSince = null;
+    const MIN_IMAGE_WAIT_MS = 4000;
     while (Date.now() - startTime < maxWaitMs) {
       if (stopped) {
         safePost({ type: 'DEBUG', data: `[waitForComplete] 阶段2中因用户停止而退出 (${elapsed()}s)` });
@@ -260,30 +263,44 @@ if (window.__gemini_batch_loaded__) {
         throw new Error(RETRY_CURRENT_PROMPT);
       }
 
+      const currentImageCount = getResponseImageCount();
       if (!hasStopButton() && isInputReady()) {
-        safePost({ type: 'DEBUG', data: `[waitForComplete] 停止按钮已消失, 等待${SETTLE_MS / 1000}s稳定期... (${elapsed()}s)` });
-        await sleep(SETTLE_MS);
-        if (stopped) {
-          safePost({ type: 'DEBUG', data: `[waitForComplete] 稳定期内因用户停止而退出 (${elapsed()}s)` });
-          return false;
+        if (countWhenStopFirstGone === null) {
+          countWhenStopFirstGone = currentImageCount;
+          stopGoneSince = Date.now();
         }
-        if (hasGemini1013Tip()) {
-          safePost({ type: 'DEBUG', data: '[waitForComplete] 稳定期内检测到 1013 限制，将刷新页面' });
-          throw new Error(REFRESH_1013);
+        const moreThanWhenStopGone = currentImageCount > countWhenStopFirstGone;
+        const atLeastOneAndStable = currentImageCount >= 1 && stopGoneSince && (Date.now() - stopGoneSince >= MIN_IMAGE_WAIT_MS);
+        const newImageVisible = moreThanWhenStopGone || atLeastOneAndStable;
+        if (!newImageVisible) {
+          if (elapsed() % 4 < 2) {
+            safePost({ type: 'DEBUG', data: `[waitForComplete] 停止已消失 (${elapsed()}s) 当前${currentImageCount}张, 基准${countWhenStopFirstGone}张, 继续等新图或${MIN_IMAGE_WAIT_MS / 1000}s...` });
+          }
+        } else {
+          safePost({ type: 'DEBUG', data: `[waitForComplete] 停止按钮已消失且新图片已出现, 等待${SETTLE_MS / 1000}s稳定期... (${elapsed()}s)` });
+          await sleep(SETTLE_MS);
+          if (stopped) {
+            safePost({ type: 'DEBUG', data: `[waitForComplete] 稳定期内因用户停止而退出 (${elapsed()}s)` });
+            return false;
+          }
+          if (hasGemini1013Tip()) {
+            safePost({ type: 'DEBUG', data: '[waitForComplete] 稳定期内检测到 1013 限制，将刷新页面' });
+            throw new Error(REFRESH_1013);
+          }
+          if (hasGeminiPageError()) {
+            safePost({ type: 'DEBUG', data: '[waitForComplete] 稳定期内检测到页面错误，将刷新页面' });
+            throw new Error(REFRESH_1013);
+          }
+          if (hasStoppedDraftMessage()) {
+            safePost({ type: 'DEBUG', data: '[waitForComplete] 稳定期内检测到「你已让系统停止这条回答」，当前条将重试' });
+            throw new Error(RETRY_CURRENT_PROMPT);
+          }
+          if (!hasStopButton() && isInputReady()) {
+            safePost({ type: 'DEBUG', data: `[waitForComplete] 确认生成完成（新图片已出现）! 总耗时${elapsed()}s` });
+            return true;
+          }
+          safePost({ type: 'DEBUG', data: '[waitForComplete] 稳定期内状态变化, 继续等待...' });
         }
-        if (hasGeminiPageError()) {
-          safePost({ type: 'DEBUG', data: '[waitForComplete] 稳定期内检测到页面错误，将刷新页面' });
-          throw new Error(REFRESH_1013);
-        }
-        if (hasStoppedDraftMessage()) {
-          safePost({ type: 'DEBUG', data: '[waitForComplete] 稳定期内检测到「你已让系统停止这条回答」，当前条将重试' });
-          throw new Error(RETRY_CURRENT_PROMPT);
-        }
-        if (!hasStopButton() && isInputReady()) {
-          safePost({ type: 'DEBUG', data: `[waitForComplete] 确认生成完成! 总耗时${elapsed()}s` });
-          return true;
-        }
-        safePost({ type: 'DEBUG', data: '[waitForComplete] 稳定期内状态变化, 继续等待...' });
       }
 
       await sleep(POLL_MS);
@@ -435,8 +452,14 @@ if (window.__gemini_batch_loaded__) {
           safePost({ type: 'DEBUG', data: `[主循环] 第${i + 1}个生成完成!` });
 
           if (onePerRefresh && i < prompts.length - 1) {
-            safePost({ type: 'DEBUG', data: `[主循环] 每张后刷新模式：保存进度，刷新后从第${i + 2}条继续` });
+            const POST_IMAGE_WAIT_MS = 14000;
+            safePost({ type: 'DEBUG', data: `[主循环] 每张后刷新模式：等待${POST_IMAGE_WAIT_MS / 1000}s让 Gemini 存图后再刷新...` });
             safePost({ type: 'REFRESH_AND_RESUME', index: i + 1, total: prompts.length });
+            await sleep(POST_IMAGE_WAIT_MS);
+            if (stopped) {
+              safePost({ type: 'DEBUG', data: '[主循环] 等待存图期间用户停止，取消刷新' });
+              return;
+            }
             chrome.storage.local.set({ resumeBatch: { index: i + 1, prompts, delay, onePerRefresh: true } }, () => {
               window.location.reload();
             });
