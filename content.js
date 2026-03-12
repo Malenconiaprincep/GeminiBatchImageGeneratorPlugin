@@ -126,19 +126,29 @@ if (window.__gemini_batch_loaded__) {
     return false;
   }
 
-  /** 是否出现「Loading...」/「Nano Banana」等存图中的提示 — 此时 Gemini 尚未存完，不能算完成 */
+  /** 是否出现「Loading...」/「Nano Banana」/「Generating」等存图或生成中的提示 — 此时不能算完成 */
   function hasGeminiSavingIndicator() {
     const bodyText = (document.body && document.body.innerText) || '';
-    if (/Loading\s*Nano\s*Banana|Loading\s*\.\.\./i.test(bodyText)) return true;
+    if (/Loading\s*Nano\s*Banana|Loading\s*\.\.\.|Generating|Creating\s*image|Creating\s*picture|生成中|正在生成/i.test(bodyText)) return true;
     const statusNodes = document.querySelectorAll('[role="status"], [aria-live], [class*="loading"], [class*="Loading"]');
     for (const el of statusNodes) {
-      if (el.offsetParent != null && el.textContent && /Loading|Nano\s*Banana/i.test(el.textContent)) return true;
+      if (el.offsetParent != null && el.textContent && /Loading|Nano\s*Banana|Generating|Creating|生成/i.test(el.textContent)) return true;
     }
     return false;
   }
 
-  /** 是否出现「你已让系统停止这条回答」— 当前这条生成被中止，需要重试 */
+  /** 最新一张图是否已真正加载完成（避免占位/loading 图或未加载完的 img 被当成完成） */
+  function isLatestImageLoaded() {
+    const images = getResponseImages();
+    if (images.length === 0) return false;
+    const last = images[images.length - 1];
+    return Boolean(last.complete && last.naturalWidth > 0);
+  }
+
+  /** 是否出现「你已让系统停止这条回答」— 当前这条生成被中止，需要刷新后继续 */
   function hasStoppedDraftMessage() {
+    const bodyText = (document.body && document.body.innerText) || '';
+    if (bodyText.includes('你已让系统停止这条回答')) return true;
     const el =
       document.querySelector('.stopped-draft-message') ||
       Array.from(document.querySelectorAll('[role="status"]')).find(
@@ -208,8 +218,9 @@ if (window.__gemini_batch_loaded__) {
     return false;
   }
 
-  const RETRY_CURRENT_PROMPT = 'RETRY_CURRENT_PROMPT';
   const REFRESH_1013 = 'REFRESH_1013';
+  /** 「你已让系统停止这条回答」时刷新页面并从当前条继续，否则会一直异常 */
+  const REFRESH_STOPPED_DRAFT = 'REFRESH_STOPPED_DRAFT';
 
   async function waitForComplete(maxWaitMs = 600000) {
     const POLL_MS = 2000;
@@ -270,8 +281,8 @@ if (window.__gemini_batch_loaded__) {
         throw new Error(REFRESH_1013);
       }
       if (hasStoppedDraftMessage()) {
-        safePost({ type: 'DEBUG', data: '[waitForComplete] 检测到「你已让系统停止这条回答」，当前条将重试' });
-        throw new Error(RETRY_CURRENT_PROMPT);
+        safePost({ type: 'DEBUG', data: '[waitForComplete] 检测到「你已让系统停止这条回答」，将刷新页面后从当前条继续' });
+        throw new Error(REFRESH_STOPPED_DRAFT);
       }
 
       const currentImageCount = getResponseImageCount();
@@ -282,7 +293,8 @@ if (window.__gemini_batch_loaded__) {
         }
         const moreThanWhenStopGone = currentImageCount > countWhenStopFirstGone;
         const atLeastOneAndStable = currentImageCount >= 1 && stopGoneSince && (Date.now() - stopGoneSince >= MIN_IMAGE_WAIT_MS);
-        const newImageVisible = moreThanWhenStopGone || atLeastOneAndStable;
+        // 满足其一即视为「新图出现」：(1) 数量增加 (2) 已有至少 1 张且等满 4s，且要么基准为 0（首图），要么当前数=基准（例如当前1张基准1张，这一张就是刚生成完的）
+        const newImageVisible = moreThanWhenStopGone || (atLeastOneAndStable && (countWhenStopFirstGone === 0 || currentImageCount === countWhenStopFirstGone));
         if (!newImageVisible) {
           if (elapsed() % 4 < 2) {
             safePost({ type: 'DEBUG', data: `[waitForComplete] 停止已消失 (${elapsed()}s) 当前${currentImageCount}张, 基准${countWhenStopFirstGone}张, 继续等新图或${MIN_IMAGE_WAIT_MS / 1000}s...` });
@@ -290,6 +302,10 @@ if (window.__gemini_batch_loaded__) {
         } else if (hasGeminiSavingIndicator()) {
           if (elapsed() % 6 < 2) {
             safePost({ type: 'DEBUG', data: '[waitForComplete] 新图已出现但仍在存图(Loading...)，等 Gemini 存完再进入稳定期' });
+          }
+        } else if (!isLatestImageLoaded()) {
+          if (elapsed() % 6 < 2) {
+            safePost({ type: 'DEBUG', data: '[waitForComplete] 新图已出现但最新图仍在加载(未 complete)，等待加载完成...' });
           }
         } else {
           safePost({ type: 'DEBUG', data: `[waitForComplete] 停止按钮已消失且新图片已出现、存图已结束, 等待${SETTLE_MS / 1000}s稳定期... (${elapsed()}s)` });
@@ -307,11 +323,13 @@ if (window.__gemini_batch_loaded__) {
             throw new Error(REFRESH_1013);
           }
           if (hasStoppedDraftMessage()) {
-            safePost({ type: 'DEBUG', data: '[waitForComplete] 稳定期内检测到「你已让系统停止这条回答」，当前条将重试' });
-            throw new Error(RETRY_CURRENT_PROMPT);
+            safePost({ type: 'DEBUG', data: '[waitForComplete] 稳定期内检测到「你已让系统停止这条回答」，将刷新页面后从当前条继续' });
+            throw new Error(REFRESH_STOPPED_DRAFT);
           }
           if (hasGeminiSavingIndicator()) {
             safePost({ type: 'DEBUG', data: '[waitForComplete] 检测到仍在存图(Loading...)，等 Gemini 存完再确认完成' });
+          } else if (!isLatestImageLoaded()) {
+            safePost({ type: 'DEBUG', data: '[waitForComplete] 最新图片仍在加载(未 complete 或无尺寸)，继续等待...' });
           } else if (!hasStopButton() && isInputReady()) {
             safePost({ type: 'DEBUG', data: `[waitForComplete] 确认生成完成（新图片已出现且存图结束）! 总耗时${elapsed()}s` });
             return true;
@@ -426,7 +444,7 @@ if (window.__gemini_batch_loaded__) {
           const resumeFrom = Math.max(0, i - 1);
           safePost({ type: 'DEBUG', data: `[主循环] 检测到 1013 限制，刷新后从第${resumeFrom + 1}条继续` });
           safePost({ type: 'REFRESH_AND_RESUME', index: resumeFrom, total: prompts.length });
-          chrome.storage.local.set({ resumeBatch: { index: resumeFrom, prompts, delay } }, () => {
+          chrome.storage.local.set({ resumeBatch: { index: resumeFrom, prompts, delay, onePerRefresh } }, () => {
             window.location.reload();
           });
           return;
@@ -435,10 +453,32 @@ if (window.__gemini_batch_loaded__) {
           const resumeFrom = Math.max(0, i - 1);
           safePost({ type: 'DEBUG', data: `[主循环] 检测到页面错误提示，刷新后从第${resumeFrom + 1}条继续` });
           safePost({ type: 'REFRESH_AND_RESUME', index: resumeFrom, total: prompts.length });
-          chrome.storage.local.set({ resumeBatch: { index: resumeFrom, prompts, delay } }, () => {
+          chrome.storage.local.set({ resumeBatch: { index: resumeFrom, prompts, delay, onePerRefresh } }, () => {
             window.location.reload();
           });
           return;
+        }
+        if (hasStoppedDraftMessage()) {
+          safePost({ type: 'DEBUG', data: `[主循环] 发送前检测到「你已让系统停止这条回答」等报错，刷新后从第${i + 1}条继续` });
+          safePost({ type: 'REFRESH_AND_RESUME', index: i, total: prompts.length });
+          chrome.storage.local.set({ resumeBatch: { index: i, prompts, delay, onePerRefresh } }, () => {
+            window.location.reload();
+          });
+          return;
+        }
+
+        const expectedImageCount = i;
+        const currentImageCount = getResponseImageCount();
+        if (currentImageCount < expectedImageCount) {
+          safePost({ type: 'DEBUG', data: `[主循环] 漏生成检测: 当前${currentImageCount}张图，应有${expectedImageCount}张(与提示词序号对应)，刷新后从第${currentImageCount + 1}条补发` });
+          safePost({ type: 'REFRESH_AND_RESUME', index: currentImageCount, total: prompts.length });
+          chrome.storage.local.set({ resumeBatch: { index: currentImageCount, prompts, delay, onePerRefresh } }, () => {
+            window.location.reload();
+          });
+          return;
+        }
+        if (currentImageCount > expectedImageCount) {
+          safePost({ type: 'DEBUG', data: `[主循环] 当前${currentImageCount}张图多于已发提示数${expectedImageCount}，可能为历史记录，继续发送第${i + 1}条` });
         }
 
         const prompt = prompts[i];
@@ -510,18 +550,10 @@ if (window.__gemini_batch_loaded__) {
             safePost({ type: 'DEBUG', data: `[主循环] 等待结束, 准备第${i + 2}个` });
           }
         } catch (err) {
-          if (err.message === RETRY_CURRENT_PROMPT) {
-            const retries = (retryCountByIndex[i] || 0) + 1;
-            retryCountByIndex[i] = retries;
-            safePost({ type: 'RETRY', index: i, retries, maxRetries: MAX_RETRIES_PER_PROMPT });
-            safePost({ type: 'DEBUG', data: `[主循环] 检测到「你已让系统停止这条回答」，第${i + 1}条将重试 (${retries}/${MAX_RETRIES_PER_PROMPT})` });
-            if (retries < MAX_RETRIES_PER_PROMPT) {
-              i--;
-              continue;
-            }
-            safePost({ type: 'ERROR', message: `当前条已重试${MAX_RETRIES_PER_PROMPT}次仍失败，将刷新页面并从第${i + 1}条继续`, index: i });
+          if (err.message === REFRESH_STOPPED_DRAFT) {
+            safePost({ type: 'ERROR', message: '检测到「你已让系统停止这条回答」，将刷新页面并从第' + (i + 1) + '条继续', index: i });
             safePost({ type: 'REFRESH_AND_RESUME', index: i, total: prompts.length });
-            chrome.storage.local.set({ resumeBatch: { index: i, prompts, delay } }, () => {
+            chrome.storage.local.set({ resumeBatch: { index: i, prompts, delay, onePerRefresh } }, () => {
               window.location.reload();
             });
             return;
@@ -530,7 +562,7 @@ if (window.__gemini_batch_loaded__) {
             const resumeFrom = Math.max(0, i - 1);
             safePost({ type: 'ERROR', message: '检测到 Gemini 1013 限制，将刷新页面并从第' + (resumeFrom + 1) + '条继续', index: i });
             safePost({ type: 'REFRESH_AND_RESUME', index: resumeFrom, total: prompts.length });
-            chrome.storage.local.set({ resumeBatch: { index: resumeFrom, prompts, delay } }, () => {
+            chrome.storage.local.set({ resumeBatch: { index: resumeFrom, prompts, delay, onePerRefresh } }, () => {
               window.location.reload();
             });
             return;
@@ -539,7 +571,7 @@ if (window.__gemini_batch_loaded__) {
           safePost({ type: 'ERROR', message: err.message, index: i });
           safePost({ type: 'DEBUG', data: `[主循环] 发生异常，将刷新页面并从第${i + 1}条继续 - ${err.message}\n${err.stack}` });
           safePost({ type: 'REFRESH_AND_RESUME', index: i, total: prompts.length });
-          chrome.storage.local.set({ resumeBatch: { index: i, prompts, delay } }, () => {
+          chrome.storage.local.set({ resumeBatch: { index: i, prompts, delay, onePerRefresh } }, () => {
             window.location.reload();
           });
           return;

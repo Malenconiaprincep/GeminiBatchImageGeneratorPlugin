@@ -28,10 +28,14 @@ const resumeIndexBtnEl = document.getElementById('resume-index-btn');
 const btnResume = document.getElementById('btn-resume');
 const btnResumeCancel = document.getElementById('btn-resume-cancel');
 const onePerRefreshCheckbox = document.getElementById('one-per-refresh');
+const autoSubmitAfterGenerate = document.getElementById('auto-submit-after-generate');
 
 let batchItems = [];
 let port = null;
+let currentBatchTabId = null;
 let autoResumeTimer = null;
+/** 生成停止后若勾选了「自动获取并提交」，在「获取图片链接」成功后会再自动点「提交到接口」 */
+let shouldAutoSubmitAfterExport = false;
 const AUTO_RESUME_DELAY_MS = 3000;
 
 async function ensureContentScript(tabId) {
@@ -147,6 +151,7 @@ async function startBatch(prompts, delay, startIndex = 0, onePerRefresh = false)
   }
 
   await ensureContentScript(tab.id);
+  currentBatchTabId = tab.id;
   port = chrome.tabs.connect(tab.id, { name: 'batch-generator' });
 
   port.onMessage.addListener((msg) => {
@@ -183,18 +188,33 @@ async function startBatch(prompts, delay, startIndex = 0, onePerRefresh = false)
         setRunning(false);
         port = null;
         loadDownloadedItems();
+        if (autoSubmitAfterGenerate?.checked) {
+          shouldAutoSubmitAfterExport = true;
+          addLog('正在自动点击「获取图片链接」...', 'info');
+          btnExport.click();
+        }
         break;
       case 'ERROR':
         updateStatus('❌', '发生错误', msg.message);
         addLog(`错误: ${msg.message}`, 'error');
         setRunning(false);
         port = null;
+        if (autoSubmitAfterGenerate?.checked) {
+          shouldAutoSubmitAfterExport = true;
+          addLog('正在自动点击「获取图片链接」...', 'info');
+          btnExport.click();
+        }
         break;
       case 'STOPPED':
         updateStatus('⏹', '已停止', `在第 ${msg.index + 1} 个提示词处停止`);
         addLog('已手动停止', 'info');
         setRunning(false);
         port = null;
+        if (autoSubmitAfterGenerate?.checked) {
+          shouldAutoSubmitAfterExport = true;
+          addLog('正在自动点击「获取图片链接」...', 'info');
+          btnExport.click();
+        }
         break;
     }
   });
@@ -366,9 +386,19 @@ function renderBatchList() {
 // --- Export image URLs ---
 
 btnExport.addEventListener('click', async () => {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-
-  if (!tab || !tab.url?.includes('gemini.google.com')) {
+  const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const tabIdToUse = currentBatchTabId || activeTab?.id;
+  if (!tabIdToUse) {
+    updateStatus('❌', '无法获取标签页', '请确保有当前窗口的标签页');
+    return;
+  }
+  let tab = activeTab?.id === tabIdToUse ? activeTab : null;
+  if (!tab && tabIdToUse) {
+    try {
+      tab = await chrome.tabs.get(tabIdToUse);
+    } catch (_) {}
+  }
+  if (!tab?.url?.includes('gemini.google.com')) {
     updateStatus('❌', '请先打开 gemini.google.com', '在浏览器中打开 Gemini 页面后重试');
     return;
   }
@@ -380,7 +410,7 @@ btnExport.addEventListener('click', async () => {
 
   try {
     await chrome.storage.local.remove('collectResult');
-    await chrome.runtime.sendMessage({ type: 'COLLECT_IMAGES', tabId: tab.id });
+    await chrome.runtime.sendMessage({ type: 'COLLECT_IMAGES', tabId: tabIdToUse });
     await new Promise(r => setTimeout(r, 500));
 
     const { collectResult: response } = await chrome.storage.local.get('collectResult');
@@ -411,11 +441,23 @@ btnExport.addEventListener('click', async () => {
       batchPanel.classList.remove('hidden');
       renderBatchList();
       addLog(`✅ 已按「图上/上文提示词」配对 ${batchItems.length} 组单词-图片（避免跳数错位）`, 'success');
+
+      if (shouldAutoSubmitAfterExport) {
+        shouldAutoSubmitAfterExport = false;
+        if (apiUrlInput.value.trim()) {
+          addLog('获取完成，正在自动点击「提交到接口」...', 'info');
+          setTimeout(() => btnSubmitBatch.click(), 300);
+        } else {
+          addLog('未设置接口地址，请填写后手动点击「提交到接口」', 'info');
+        }
+      }
     } else {
+      if (shouldAutoSubmitAfterExport) shouldAutoSubmitAfterExport = false;
       updateStatus('⚠️', '没有找到图片', response?.debug || '请先生成图片后再获取');
       addLog(`未找到图片 (${response?.debug || '无详情'})`, 'error');
     }
   } catch (err) {
+    if (shouldAutoSubmitAfterExport) shouldAutoSubmitAfterExport = false;
     updateStatus('❌', '获取失败', err.message);
     addLog(`获取失败: ${err.message}`, 'error');
   } finally {
@@ -487,13 +529,22 @@ btnSubmitBatch.addEventListener('click', async () => {
   }
 });
 
-// --- Restore saved API URL ---
+// --- Restore saved API URL & auto-submit checkbox ---
 
-chrome.storage.local.get(['savedApiUrl'], (result) => {
+chrome.storage.local.get(['savedApiUrl', 'autoSubmitAfterGenerate'], (result) => {
   if (result.savedApiUrl) apiUrlInput.value = result.savedApiUrl;
+  if (autoSubmitAfterGenerate && typeof result.autoSubmitAfterGenerate === 'boolean') {
+    autoSubmitAfterGenerate.checked = result.autoSubmitAfterGenerate;
+  }
 });
 
 apiUrlInput.addEventListener('change', () => {
   chrome.storage.local.set({ savedApiUrl: apiUrlInput.value.trim() });
 });
+
+if (autoSubmitAfterGenerate) {
+  autoSubmitAfterGenerate.addEventListener('change', () => {
+    chrome.storage.local.set({ autoSubmitAfterGenerate: autoSubmitAfterGenerate.checked });
+  });
+}
 

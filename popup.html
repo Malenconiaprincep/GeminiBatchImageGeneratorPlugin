@@ -64,6 +64,12 @@
         </div>
         <div id="batch-list" class="batch-list"></div>
         <div class="form-group" style="margin-top: 12px;">
+          <label class="checkbox-label">
+            <input type="checkbox" id="auto-submit-after-generate" />
+            <span>生成完成后自动获取图片并提交到接口</span>
+          </label>
+        </div>
+        <div class="form-group">
           <label for="api-url">接口地址</label>
           <input type="text" id="api-url" class="input-text"
             value="https://crossword-api.aikee.xyz/words/flashcard-image/batch"
